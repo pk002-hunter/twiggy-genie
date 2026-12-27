@@ -16,8 +16,8 @@ model User {
   city          String
   lat           Float
   lng           Float
-  diet          String   @default("veg") // veg | jain | eggetarian | nonveg
-  allergens     String   @default("[]") // JSON string[]
+  diet          String   @default("veg")
+  allergens     String   @default("[]")
   defaultBudget Int      @default(500)
   isEvalUser    Boolean  @default(false)
   createdAt     DateTime @default(now())
@@ -43,7 +43,7 @@ model AuthToken {
 }
 
 model Restaurant {
-  id          String  @id // R001..R120
+  id          String  @id
   name        String
   city        String
   cuisine     String
@@ -65,14 +65,14 @@ model Restaurant {
 }
 
 model Dish {
-  id           String     @id // D0001..D3000
+  id           String     @id
   restaurantId String
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   name         String
-  vegType      String // veg | egg | nonveg
+  vegType      String
   jainFriendly Boolean
   spiceLevel   Int
-  allergens    String // JSON string[]
+  allergens    String
   price        Int
   prepMinutes  Int
   rating       Float
@@ -112,7 +112,7 @@ model OrderConfirmation {
   deliveryFee              Int
   total                    Int
   estimatedEtaMinutes      Int
-  itemsSnapshot            String // JSON
+  itemsSnapshot            String
   requiresHighValueConfirm Boolean  @default(false)
   used                     Boolean  @default(false)
   expiresAt                DateTime
@@ -128,7 +128,7 @@ model Order {
   restaurantId        String
   restaurant          Restaurant  @relation(fields: [restaurantId], references: [id])
   confirmationId      String      @unique
-  status              String      @default("PLACED") // PLACED | ACCEPTED | PREPARING | OUT_FOR_DELIVERY | DELIVERED | CANCELLED
+  status              String      @default("PLACED")
   subtotal            Int
   deliveryFee         Int
   total               Int
@@ -175,9 +175,9 @@ model ChatMessage {
   id        String      @id @default(cuid())
   sessionId String
   session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  role      String // user | assistant
+  role      String
   content   String
-  toolTrace String? // JSON array of tool calls & guardrail badges
+  toolTrace String?
   createdAt DateTime    @default(now())
 
   @@index([sessionId])
@@ -191,7 +191,7 @@ model GroupOrder {
   restaurantId  String
   restaurant    Restaurant       @relation(fields: [restaurantId], references: [id])
   title         String           @default("Group Order")
-  status        String           @default("OPEN") // OPEN | PLACED | CANCELLED
+  status        String           @default("OPEN")
   placedOrderId String?
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt

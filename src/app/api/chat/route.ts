@@ -3,8 +3,10 @@ import { z } from "zod";
 import { prisma } from "@/server/db";
 import { runGenieTurn } from "@/server/genie";
 import { requireWebAuth } from "@/server/web-auth";
+import { webRateLimit, LIMITS } from "@/server/security";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const chatBodySchema = z.object({
   sessionId: z.string().optional(),
@@ -15,6 +17,8 @@ const chatBodySchema = z.object({
 export async function POST(req: Request) {
   const auth = await requireWebAuth(req);
   if ("error" in auth) return auth.error;
+  const limited = webRateLimit("chat", auth.user.id, LIMITS.chat);
+  if (limited) return limited;
 
   const body = await req.json().catch(() => null);
   const parsed = chatBodySchema.safeParse(body);
@@ -44,7 +48,6 @@ export async function POST(req: Request) {
     sessionId = created.id;
   }
 
-  const mcpUrl = new URL("/mcp", req.url).toString();
   const wantStream = parsed.data.stream !== false;
 
   if (!wantStream) {
@@ -54,7 +57,6 @@ export async function POST(req: Request) {
         bearerToken: auth.token,
         sessionId,
         message: parsed.data.message,
-        mcpUrl,
       });
       return NextResponse.json({ sessionId, ...result });
     } catch (err) {
@@ -62,7 +64,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error: "CHAT_ERROR",
-          message: err instanceof Error ? err.message : "Failed to run Genie agent.",
+          message: "Failed to run Genie agent.",
         },
         { status: 500 }
       );
@@ -90,14 +92,13 @@ export async function POST(req: Request) {
           bearerToken: auth.token,
           sessionId: sessionId!,
           message: parsed.data.message,
-          mcpUrl,
           emit,
         });
       } catch (err) {
         console.error("Chat stream error:", err);
         emit("error", {
           error: "CHAT_ERROR",
-          message: err instanceof Error ? err.message : "Failed to run Genie agent.",
+          message: "Failed to run Genie agent.",
         });
       } finally {
         try {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AuthenticatedRequest, requireAuth } from "./auth";
 import { prisma } from "./db";
 import { runGenieTurn } from "./genie";
+import { expressRateLimit, LIMITS } from "./security";
 
 export function createChatRouter(): Router {
   const router = Router();
@@ -39,6 +40,7 @@ export function createChatRouter(): Router {
   });
 
   router.post("/chat", requireAuth, async (req: AuthenticatedRequest, res) => {
+    if (!expressRateLimit(res, "chat", req.user!.id, LIMITS.chat)) return;
     const parsed = chatBodySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
@@ -76,7 +78,7 @@ export function createChatRouter(): Router {
         console.error("Chat error:", err);
         res.status(500).json({
           error: "CHAT_ERROR",
-          message: err instanceof Error ? err.message : "Failed to run Genie agent.",
+          message: "Failed to run Genie agent.",
         });
       }
       return;
@@ -105,7 +107,7 @@ export function createChatRouter(): Router {
       console.error("Chat stream error:", err);
       emit("error", {
         error: "CHAT_ERROR",
-        message: err instanceof Error ? err.message : "Failed to run Genie agent.",
+        message: "Failed to run Genie agent.",
       });
     } finally {
       res.end();

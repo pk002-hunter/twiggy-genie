@@ -1,21 +1,8 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { prisma } from "@/server/db";
-import { getCityMeta, normalizeCity } from "@/lib/geo";
-import { normalizeDiet, parseAllergens } from "@/lib/guardrails";
-import { toAuthenticatedUser } from "@/server/commerce";
+import { profileUpdateSchema, updateAccountProfile } from "@/server/auth";
 import { requireWebAuth } from "@/server/web-auth";
 
 export const dynamic = "force-dynamic";
-
-const profileUpdateSchema = z.object({
-  name: z.string().min(1).max(80).optional(),
-  address: z.string().min(3).max(200).optional(),
-  city: z.string().optional(),
-  diet: z.enum(["veg", "jain", "eggetarian", "nonveg", "non-veg"]).optional(),
-  allergens: z.array(z.string()).optional(),
-  defaultBudget: z.number().int().min(50).max(50000).optional(),
-});
 
 export async function GET(req: Request) {
   const auth = await requireWebAuth(req);
@@ -36,26 +23,5 @@ export async function PUT(req: Request) {
     );
   }
 
-  const data = parsed.data;
-  const nextCity = data.city ? normalizeCity(data.city) : auth.user.city;
-  const cityMeta = getCityMeta(nextCity);
-  const cityChanged = nextCity !== auth.user.city;
-
-  const updated = await prisma.user.update({
-    where: { id: auth.user.id },
-    data: {
-      ...(data.name ? { name: data.name.trim() } : {}),
-      ...(data.address
-        ? { address: data.address.trim() }
-        : cityChanged
-          ? { address: cityMeta.defaultAddress }
-          : {}),
-      ...(data.city ? { city: nextCity, lat: cityMeta.lat, lng: cityMeta.lng } : {}),
-      ...(data.diet ? { diet: normalizeDiet(data.diet) } : {}),
-      ...(data.allergens ? { allergens: JSON.stringify(parseAllergens(data.allergens)) } : {}),
-      ...(data.defaultBudget !== undefined ? { defaultBudget: data.defaultBudget } : {}),
-    },
-  });
-
-  return NextResponse.json({ user: toAuthenticatedUser(updated) });
+  return NextResponse.json({ user: await updateAccountProfile(auth.user, parsed.data) });
 }

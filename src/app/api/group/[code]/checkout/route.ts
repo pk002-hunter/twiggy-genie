@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 
 const checkoutSchema = z.object({
   high_value_confirmed: z.boolean().optional(),
+  expected_total: z.number().finite().nonnegative(),
 });
 
 export async function POST(

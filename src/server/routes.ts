@@ -1,6 +1,7 @@
 import { Router, Response } from "express";
 import { z } from "zod";
-import { AuthenticatedRequest, requireAuth } from "./auth";
+import { AuthenticatedRequest, requireAuth, authenticateBearerToken } from "./auth";
+import { expressRateLimit } from "./security";
 import {
   addToCart,
   cancelOrder,
@@ -31,7 +32,7 @@ function handleError(res: Response, err: unknown) {
   console.error("API error:", err);
   res.status(500).json({
     error: "INTERNAL_ERROR",
-    message: err instanceof Error ? err.message : "Internal server error",
+    message: "Internal server error",
   });
 }
 
@@ -154,6 +155,7 @@ export function createCommerceRouter(): Router {
 
   // Live SSE stream for G3 order tracking pushed in real-time
   router.get("/orders/stream", requireAuth, (req: AuthenticatedRequest, res) => {
+    if (!expressRateLimit(res, "order-stream", req.user!.id, { count: 12, window: 60_000 })) return;
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -167,12 +169,17 @@ export function createCommerceRouter(): Router {
     sendEvent({ type: "connected", timestamp: new Date().toISOString() });
     orderEvents.on(channel, sendEvent);
 
-    const keepAlive = setInterval(() => {
-      res.write(": keepalive\n\n");
+    const keepAlive = setInterval(async () => {
+      try {
+        if (!await authenticateBearerToken(req.bearerToken!)) { res.end(); return; }
+        if (!res.writableEnded) res.write(": keepalive\n\n");
+      } catch { res.end(); }
     }, 15000);
+    const maxLife = setTimeout(() => res.end(), 90_000);
 
-    req.on("close", () => {
+    res.on("close", () => {
       clearInterval(keepAlive);
+      clearTimeout(maxLife);
       orderEvents.off(channel, sendEvent);
     });
   });

@@ -3,6 +3,7 @@ import { searchRestaurants } from "@/server/commerce";
 import { requireWebAuth, webErrorResponse } from "@/server/web-auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET(req: Request) {
   const auth = await requireWebAuth(req);

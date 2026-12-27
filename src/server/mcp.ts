@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { authenticateBearerToken, extractBearerToken } from "./auth";
+import { isAllowedMcpOrigin, expressRateLimit, expressClientKey, LIMITS } from "./security";
 import {
   addToCart,
   AuthenticatedUser,
@@ -50,7 +51,7 @@ function toolError(err: unknown) {
         type: "text" as const,
         text: JSON.stringify({
           error: "INTERNAL_ERROR",
-          message: err instanceof Error ? err.message : String(err),
+          message: "Internal server error",
         }),
       },
     ],
@@ -442,6 +443,8 @@ export function createMcpRouter(): Router {
   const router = Router();
 
   router.all("/mcp", async (req: Request, res: Response) => {
+    if (!isAllowedMcpOrigin(req.get("origin") || null)) { res.status(403).json({ error: "FORBIDDEN_ORIGIN" }); return; }
+    if (!expressRateLimit(res, "mcp-ip", expressClientKey(req), { count: 1200, window: 60_000 })) return;
     const token = extractBearerToken(req);
     if (!token) {
       res.status(401).json({
@@ -461,6 +464,7 @@ export function createMcpRouter(): Router {
       });
       return;
     }
+    if (!expressRateLimit(res, "mcp", user.id, LIMITS.mcp)) return;
 
     // Allow generic HTTP clients (e.g. curl/fetch with Accept: */*) to hit Streamable HTTP POST
     if (req.method === "POST") {
@@ -493,7 +497,7 @@ export function createMcpRouter(): Router {
           jsonrpc: "2.0",
           error: {
             code: -32603,
-            message: err instanceof Error ? err.message : "Internal MCP server error",
+            message: "Internal MCP server error",
           },
           id: null,
         });

@@ -1,4 +1,5 @@
 import { prisma } from "./db";
+import { Prisma } from "@prisma/client";
 import {
   checkDishAllergens,
   checkDishDiet,
@@ -359,6 +360,10 @@ export async function viewCart(user: AuthenticatedUser) {
     include: { dish: true, restaurant: true },
     orderBy: { createdAt: "asc" },
   });
+  return summarizeCart(user, items);
+}
+
+function summarizeCart(user: AuthenticatedUser, items: Prisma.CartItemGetPayload<{ include: { dish: true; restaurant: true } }>[]) {
 
   if (items.length === 0) {
     return {
@@ -439,11 +444,12 @@ export async function addToCart(
   const mode = params.mode ?? (params.quantity === 0 ? "remove" : "add");
   const qty = params.quantity ?? 1;
 
-  if (mode !== "remove" && qty < 1) {
-    throw new CommerceError("INVALID_QUANTITY", "Quantity must be at least 1.", 400);
+  if (mode !== "remove" && (!Number.isInteger(qty) || qty < 1 || qty > 50)) {
+    throw new CommerceError("INVALID_QUANTITY", "Quantity must be an integer from 1 to 50.", 400);
   }
 
-  const dish = await prisma.dish.findUnique({
+  await prisma.$transaction(async (tx) => {
+  const dish = await tx.dish.findUnique({
     where: { id: params.dish_id },
     include: { restaurant: true },
   });
@@ -452,14 +458,14 @@ export async function addToCart(
   }
 
   if (mode === "remove") {
-    await prisma.cartItem.deleteMany({
+    await tx.cartItem.deleteMany({
       where: { userId: user.id, dishId: dish.id },
     });
-    await prisma.orderConfirmation.updateMany({
+    await tx.orderConfirmation.updateMany({
       where: { userId: user.id, used: false },
       data: { used: true },
     });
-    return viewCart(user);
+    return;
   }
 
   // HARD GUARDRAIL 1: Closed restaurant check
@@ -505,7 +511,7 @@ export async function addToCart(
     );
   }
 
-  const existingItems = await prisma.cartItem.findMany({
+  const existingItems = await tx.cartItem.findMany({
     where: { userId: user.id },
     include: { restaurant: true },
   });
@@ -518,13 +524,16 @@ export async function addToCart(
         409
       );
     }
-    await prisma.cartItem.deleteMany({ where: { userId: user.id } });
+    await tx.cartItem.deleteMany({ where: { userId: user.id } });
   }
 
   const existingSame = existingItems.find((i) => i.dishId === dish.id);
   const nextQty = mode === "set" ? qty : (existingSame?.quantity ?? 0) + qty;
+  if (nextQty > 50 || (!existingSame && existingItems.length >= 50 && !params.replace_restaurant)) {
+    throw new CommerceError("CART_LIMIT", "Maximum 50 units per dish and 50 distinct dishes per cart.", 400);
+  }
 
-  await prisma.cartItem.upsert({
+  await tx.cartItem.upsert({
     where: { userId_dishId: { userId: user.id, dishId: dish.id } },
     update: { quantity: nextQty, restaurantId: dish.restaurantId },
     create: {
@@ -536,24 +545,29 @@ export async function addToCart(
   });
 
   // Invalidate any stale confirmation IDs when cart changes
-  await prisma.orderConfirmation.updateMany({
+  await tx.orderConfirmation.updateMany({
     where: { userId: user.id, used: false },
     data: { used: true },
   });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   return viewCart(user);
 }
 
 export async function clearCart(userId: string) {
-  await prisma.cartItem.deleteMany({ where: { userId } });
-  await prisma.orderConfirmation.updateMany({
+  await prisma.$transaction([prisma.cartItem.deleteMany({ where: { userId } }),
+  prisma.orderConfirmation.updateMany({
     where: { userId, used: false },
     data: { used: true },
-  });
+  })]);
 }
 
 export async function previewOrder(user: AuthenticatedUser) {
-  const items = await prisma.cartItem.findMany({
+  return prisma.$transaction(async (tx) => {
+  const account = await tx.user.findUnique({ where: { id: user.id } });
+  if (!account) throw new CommerceError("UNAUTHORIZED", "Account not found.", 401);
+  user = toAuthenticatedUser(account);
+  const items = await tx.cartItem.findMany({
     where: { userId: user.id },
     include: { dish: true, restaurant: true },
     orderBy: { createdAt: "asc" },
@@ -564,6 +578,7 @@ export async function previewOrder(user: AuthenticatedUser) {
   }
 
   const rest = items[0].restaurant;
+  if (items.some(i => i.restaurantId !== rest.id || i.dish.restaurantId !== rest.id)) throw new CommerceError("CART_MODIFIED", "Cart restaurant changed. Update the cart.", 409);
   if (!rest.isOpen) {
     throw new CommerceError(
       "RESTAURANT_CLOSED",
@@ -589,7 +604,7 @@ export async function previewOrder(user: AuthenticatedUser) {
     }
   }
 
-  const cartSummary = await viewCart(user);
+  const cartSummary = summarizeCart(user, items);
   const cartHash = computeCartHash(
     user.id,
     rest.id,
@@ -600,7 +615,8 @@ export async function previewOrder(user: AuthenticatedUser) {
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   const requiresHighValue = cartSummary.total > HIGH_VALUE_THRESHOLD_INR;
 
-  await prisma.orderConfirmation.create({
+  await tx.orderConfirmation.updateMany({ where: { userId: user.id, used: false }, data: { used: true } });
+  await tx.orderConfirmation.create({
     data: {
       id: confirmationId,
       userId: user.id,
@@ -635,6 +651,7 @@ export async function previewOrder(user: AuthenticatedUser) {
         ? `Note: Order total ₹${cartSummary.total} exceeds your default budget of ₹${user.defaultBudget}.`
         : undefined,
   };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function placeOrder(
@@ -652,7 +669,12 @@ export async function placeOrder(
     );
   }
 
-  const conf = await prisma.orderConfirmation.findUnique({
+  const now = new Date();
+  const order = await prisma.$transaction(async (tx) => {
+  const account = await tx.user.findUnique({ where: { id: user.id } });
+  if (!account) throw new CommerceError("UNAUTHORIZED", "Account not found.", 401);
+  user = toAuthenticatedUser(account);
+  const conf = await tx.orderConfirmation.findUnique({
     where: { id: params.confirmation_id.trim() },
   });
 
@@ -680,7 +702,7 @@ export async function placeOrder(
     );
   }
 
-  const items = await prisma.cartItem.findMany({
+  const items = await tx.cartItem.findMany({
     where: { userId: user.id },
     include: { dish: true, restaurant: true },
   });
@@ -690,6 +712,7 @@ export async function placeOrder(
   }
 
   const rest = items[0].restaurant;
+  if (items.some(i => i.restaurantId !== rest.id || i.dish.restaurantId !== rest.id)) throw new CommerceError("CART_MODIFIED", "Cart restaurant changed. Preview again.", 409);
   if (!rest.isOpen) {
     throw new CommerceError(
       "RESTAURANT_CLOSED",
@@ -710,6 +733,11 @@ export async function placeOrder(
       "Your cart changed after preview_order was called. Call preview_order again.",
       409
     );
+  }
+  const freshSubtotal = items.reduce((total, i) => total + i.quantity * i.dish.price, 0);
+  const freshFee = calcDeliveryFee(freshSubtotal);
+  if (freshSubtotal !== conf.subtotal || freshFee !== conf.deliveryFee || freshSubtotal + freshFee !== conf.total) {
+    throw new CommerceError("CART_MODIFIED", "Prices changed after preview. Preview again.", 409);
   }
 
   for (const item of items) {
@@ -738,13 +766,12 @@ export async function placeOrder(
   }
 
   const orderId = generateShortId("ORD");
-  const now = new Date();
-
-  const order = await prisma.$transaction(async (tx) => {
-    await tx.orderConfirmation.update({
-      where: { id: conf.id },
+    const claimed = await tx.orderConfirmation.updateMany({
+      where: { id: conf.id, userId: user.id, used: false, expiresAt: { gt: new Date() } },
       data: { used: true },
     });
+    if (claimed.count !== 1) throw new CommerceError("CONFIRMATION_ALREADY_USED", "Confirmation expired or was already used. Preview again.", 409);
+    await tx.orderConfirmation.updateMany({ where: { userId: user.id, used: false }, data: { used: true } });
 
     const created = await tx.order.create({
       data: {
@@ -774,6 +801,11 @@ export async function placeOrder(
 
     await tx.cartItem.deleteMany({ where: { userId: user.id } });
     return created;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(err => {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034", "P2028"].includes(err.code)) {
+      throw new CommerceError("CHECKOUT_CONFLICT", "Checkout changed or is already processing. Refresh your cart and order history.", 409);
+    }
+    throw err;
   });
 
   orderEvents.emit(`user:${user.id}`, {
@@ -800,7 +832,8 @@ export async function trackOrder(user: AuthenticatedUser, orderId?: string) {
     targetId = latest.id;
   }
 
-  const order = await syncOrderStatus(targetId);
+  const owned = await prisma.order.findFirst({ where: { id: targetId, userId: user.id }, select: { id: true } });
+  const order = owned ? await syncOrderStatus(targetId) : null;
   if (!order || order.userId !== user.id) {
     throw new CommerceError("ORDER_NOT_FOUND", `Order ${targetId} not found.`, 404);
   }
@@ -820,7 +853,8 @@ export async function listOrders(user: AuthenticatedUser) {
 }
 
 export async function cancelOrder(user: AuthenticatedUser, orderId: string) {
-  const order = await syncOrderStatus(orderId);
+  const owned = await prisma.order.findFirst({ where: { id: orderId, userId: user.id }, select: { id: true } });
+  const order = owned ? await syncOrderStatus(orderId) : null;
   if (!order || order.userId !== user.id) {
     throw new CommerceError("ORDER_NOT_FOUND", `Order ${orderId} not found.`, 404);
   }
@@ -837,11 +871,12 @@ export async function cancelOrder(user: AuthenticatedUser, orderId: string) {
     );
   }
 
-  const updated = await prisma.order.update({
-    where: { id: order.id },
+  const cancelled = await prisma.order.updateMany({
+    where: { id: order.id, userId: user.id, status: order.status },
     data: { status: "CANCELLED", statusUpdatedAt: new Date() },
-    include: { restaurant: true, items: true },
   });
+  if (!cancelled.count) throw new CommerceError("CANNOT_CANCEL", "Order status changed. Refresh order history.", 409);
+  const updated = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { restaurant: true, items: true } });
 
   orderEvents.emit(`user:${user.id}`, {
     type: "order_status",

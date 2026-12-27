@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "./db";
-import { hashPassword, generateBearerToken } from "../lib/auth-crypto";
+import { hashPassword } from "../lib/auth-crypto";
 import { getCityMeta } from "../lib/geo";
 
 interface RawRestaurant {
@@ -58,8 +58,45 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
     fs.readFileSync(path.join(dataDir, "dishes.json"), "utf-8")
   );
 
-  for (const r of restaurantsRaw) {
-    await prisma.restaurant.upsert({
+  // Fast bulk insert when DB is empty (avoids thousands of roundtrips on hosted Postgres)
+  if (existingCount === 0 && !force) {
+    await prisma.restaurant.createMany({
+      data: restaurantsRaw.map((r) => ({
+        id: r.id,
+        name: r.name,
+        city: r.city,
+        cuisine: r.cuisine,
+        description: r.description,
+        lat: r.lat,
+        lng: r.lng,
+        rating: r.rating,
+        openHours: r.open_hours,
+        isOpen: r.is_open,
+        priceBand: r.price_band,
+      })),
+    });
+
+    const chunkSize = 500;
+    for (let i = 0; i < dishesRaw.length; i += chunkSize) {
+      const chunk = dishesRaw.slice(i, i + chunkSize);
+      await prisma.dish.createMany({
+        data: chunk.map((d) => ({
+          id: d.id,
+          restaurantId: d.restaurant_id,
+          name: d.name,
+          vegType: d.veg_type,
+          jainFriendly: d.jain_friendly,
+          spiceLevel: d.spice_level,
+          allergens: JSON.stringify(d.allergens ?? []),
+          price: d.price,
+          prepMinutes: d.prep_minutes,
+          rating: d.rating,
+        })),
+      });
+    }
+  } else {
+    for (const r of restaurantsRaw) {
+      await prisma.restaurant.upsert({
         where: { id: r.id },
         update: {
           name: r.name,
@@ -86,17 +123,15 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
           isOpen: r.is_open,
           priceBand: r.price_band,
         },
-    });
-  }
+      });
+    }
 
-  // Batch dishes in chunks so serverless and hosted PostgreSQL databases do not
-  // hold one long interactive transaction open.
-  const chunkSize = 250;
-  for (let i = 0; i < dishesRaw.length; i += chunkSize) {
-    const chunk = dishesRaw.slice(i, i + chunkSize);
-    await Promise.all(
-      chunk.map((d) =>
-        prisma.dish.upsert({
+    const chunkSize = 250;
+    for (let i = 0; i < dishesRaw.length; i += chunkSize) {
+      const chunk = dishesRaw.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map((d) =>
+          prisma.dish.upsert({
             where: { id: d.id },
             update: {
               restaurantId: d.restaurant_id,
@@ -121,9 +156,10 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
               prepMinutes: d.prep_minutes,
               rating: d.rating,
             },
-        })
-      )
-    );
+          })
+        )
+      );
+    }
   }
 
   // Seed a demo user so users can 1-click log in and explore G2 preference memory
@@ -143,12 +179,6 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
           diet: "veg",
           allergens: JSON.stringify(["peanut"]),
           defaultBudget: 500,
-        },
-    });
-    await prisma.authToken.create({
-        data: {
-          token: generateBearerToken(),
-          userId: demoUser.id,
         },
     });
     // Seed one past delivered order for G2 Preference Memory ("your usual...")

@@ -38,6 +38,7 @@ import {
   Loader2,
   Settings,
   Activity,
+  FlaskConical,
 } from "lucide-react";
 import { AuthScreen, UserProfile } from "@/components/AuthScreen";
 import { ProfileModal } from "@/components/ProfileModal";
@@ -45,17 +46,9 @@ import { McpModal } from "@/components/McpModal";
 import { ExplorerModal } from "@/components/ExplorerModal";
 import { OrderHistoryModal } from "@/components/OrderHistoryModal";
 import { ObservabilityModal } from "@/components/ObservabilityModal";
-
-interface ToolTraceItem {
-  id: string;
-  tool: string;
-  args: Record<string, unknown>;
-  ok?: boolean;
-  durationMs?: number;
-  summary?: string;
-  guardrail?: string;
-  result?: unknown;
-}
+import { EvaluatorPlayground } from "@/components/EvaluatorPlayground";
+import { ExecutionTrace, type ToolTraceItem } from "@/components/ExecutionTrace";
+import { toRomanHinglish } from "@/lib/hinglish";
 
 interface ChatMsg {
   id: string;
@@ -63,6 +56,7 @@ interface ChatMsg {
   content: string;
   toolTrace?: ToolTraceItem[];
   engine?: string;
+  latencyMs?: number;
   hasPendingConfirmation?: boolean;
   requiresHighValue?: boolean;
 }
@@ -142,11 +136,6 @@ const ORDER_LABELS = ["Order placed", "Accepted", "Preparing your food", "Out fo
 const DIET_LABELS: Record<UserProfile["diet"], string> = { veg: "Vegetarian", jain: "Jain", eggetarian: "Eggetarian", nonveg: "Non-vegetarian" };
 const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
 const statusLabel = (status: string) => ORDER_LABELS[ORDER_STEPS.indexOf(status)] ?? status.toLowerCase().replace(/_/g, " ");
-const TOOL_LABELS: Record<string, string> = {
-  search_restaurants: "Search restaurants", get_menu: "Read menu", add_to_cart: "Update cart",
-  view_cart: "Review cart", preview_order: "Validate order preview", place_order: "Place order",
-  track_order: "Track order", cancel_order: "Cancel order",
-};
 
 function renderFormattedText(text: string) {
   const lines = text.split("\n");
@@ -199,9 +188,9 @@ export default function TwiggyGeniePage() {
   const [showExplorer, setShowExplorer] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showObservability, setShowObservability] = useState(false);
-  const [expandedTrace, setExpandedTrace] = useState<Record<string, boolean>>({});
+  const [showPlayground, setShowPlayground] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<"en-IN" | "hi-IN">("en-IN");
+  const [voiceMode, setVoiceMode] = useState<"hinglish" | "en">("hinglish");
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
@@ -232,7 +221,8 @@ export default function TwiggyGeniePage() {
       .then((h) => setGeminiConfigured(Boolean(h.geminiConfigured)))
       .catch(() => {});
 
-    const saved = localStorage.getItem("twiggy_token");
+    const saved = sessionStorage.getItem("twiggy_token");
+    localStorage.removeItem("twiggy_token");
     if (!saved) {
       setBooting(false);
       return;
@@ -244,7 +234,7 @@ export default function TwiggyGeniePage() {
           setToken(saved);
           setUser(data.user);
         } else {
-          localStorage.removeItem("twiggy_token");
+          sessionStorage.removeItem("twiggy_token");
         }
       })
       .finally(() => setBooting(false));
@@ -270,12 +260,11 @@ export default function TwiggyGeniePage() {
     refreshWorkspaceData(token).catch(() => setCartNotice("Could not load your workspace. Please refresh."));
 
     // G3 Live Order Tracking SSE
-    const es = new EventSource(`/api/orders/stream?token=${encodeURIComponent(token)}`);
-    es.onopen = () => setOrderStream(true);
-    es.onerror = () => setOrderStream(false);
-    es.onmessage = (ev) => {
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const onMessage = (payload: string) => {
       try {
-        const data = JSON.parse(ev.data);
+        const data = JSON.parse(payload);
         if (data.type === "order_status") {
           refreshWorkspaceData(token).catch(() => {});
           setMessages((prev) => [
@@ -291,11 +280,41 @@ export default function TwiggyGeniePage() {
         // ignore parse errors
       }
     };
-    return () => { es.close(); setOrderStream(false); };
+    async function connect() {
+      try {
+        const response = await fetch("/api/orders/stream", { headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" }, signal: controller.signal, cache: "no-store" });
+        if (response.status === 401) return;
+        if (!response.ok || !response.body) throw new Error("Stream unavailable");
+        setOrderStream(true);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!controller.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let index: number;
+          while ((index = buffer.indexOf("\n\n")) !== -1) {
+            const event = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            const data = event.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+            if (data) onMessage(data);
+          }
+        }
+      } catch { /* retry after transient disconnect */ }
+      finally {
+        if (!controller.signal.aborted) {
+          setOrderStream(false);
+          retry = setTimeout(connect, 3000);
+        }
+      }
+    }
+    void connect();
+    return () => { controller.abort(); if (retry) clearTimeout(retry); setOrderStream(false); };
   }, [token]);
 
   function handleAuthenticated(newToken: string, newUser: UserProfile) {
-    localStorage.setItem("twiggy_token", newToken);
+    sessionStorage.setItem("twiggy_token", newToken);
     setToken(newToken);
     setUser(newUser);
     setMessages([]);
@@ -304,6 +323,8 @@ export default function TwiggyGeniePage() {
 
   function handleLogout() {
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    if (token) void fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => {});
+    sessionStorage.removeItem("twiggy_token");
     localStorage.removeItem("twiggy_token");
     setToken(null);
     setUser(null);
@@ -438,7 +459,7 @@ export default function TwiggyGeniePage() {
             if (autoSpeak && payload.reply && "speechSynthesis" in window) {
               window.speechSynthesis.cancel();
               const utt = new SpeechSynthesisUtterance(String(payload.reply).replace(/[*`#]/g, ""));
-              utt.lang = voiceLang;
+              utt.lang = "en-IN";
               utt.onend = utt.onerror = () => setSpeakingId(null);
               setSpeakingId(botMsgId);
               window.speechSynthesis.speak(utt);
@@ -608,7 +629,8 @@ export default function TwiggyGeniePage() {
       start: () => void;
       stop: () => void;
     };
-    rec.lang = voiceLang;
+    // Always use en-IN (Roman script) + transliterate any Devanagari into Roman Hinglish
+    rec.lang = "en-IN";
     rec.continuous = true;
     rec.interimResults = true;
 
@@ -620,7 +642,8 @@ export default function TwiggyGeniePage() {
     rec.onresult = (e) => {
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
-        const segment = e.results[i][0]?.transcript?.trim() ?? "";
+        const rawSegment = e.results[i][0]?.transcript?.trim() ?? "";
+        const segment = toRomanHinglish(rawSegment);
         if (!segment) continue;
         if (e.results[i].isFinal) {
           finalizedTranscriptRef.current = [finalizedTranscriptRef.current, segment]
@@ -698,7 +721,6 @@ export default function TwiggyGeniePage() {
     setMessages([]);
     setInput("");
     setCartConfirmPreview(null);
-    setExpandedTrace({});
   }
 
   return (
@@ -714,6 +736,7 @@ export default function TwiggyGeniePage() {
           <button className="nav-link active" onClick={() => document.getElementById("genie-chat")?.scrollIntoView({ block: "nearest" })}><MessageCircle size={18} /> Ask Genie <span className="nav-indicator" /></button>
           <button className="nav-link" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={18} /> Explore menus <ChevronRight size={15} className="ml-auto" /></button>
           <button className="nav-link" onClick={() => setShowHistory(true)}><Truck size={18} /> My orders {activeOrders.length > 0 && <span className="nav-counter">{activeOrders.length}</span>}</button>
+          <button className="nav-link lab-nav-link" onClick={() => setShowPlayground(true)} disabled={busy}><FlaskConical size={18} /> Evaluator playground <ChevronRight size={14} className="ml-auto"/></button>
         </nav>
         <div className="nav-label nav-label-second">Account & tools</div>
         <nav className="nav-links" aria-label="Account and tools">
@@ -758,6 +781,8 @@ export default function TwiggyGeniePage() {
           <button onClick={() => setShowExplorer(true)} disabled={busy}><Compass size={16}/> Explore</button>
           <button onClick={() => setShowHistory(true)}><History size={16}/> Orders</button>
           <button onClick={() => setShowMcp(true)}><Terminal size={16}/> MCP</button>
+          <button onClick={() => setShowPlayground(true)} disabled={busy}><FlaskConical size={16}/> Playground</button>
+          <button onClick={() => setShowObservability(true)}><Activity size={16}/> Metrics</button>
           <button onClick={() => document.getElementById("live-cart")?.scrollIntoView({ behavior: "smooth" })}><ShoppingBag size={16}/> Cart ({itemCount})</button>
           <button onClick={handleLogout} disabled={busy} aria-label="Log out"><LogOut size={16}/></button>
         </div>
@@ -765,7 +790,7 @@ export default function TwiggyGeniePage() {
         <main className="workspace-content">
           <div className="workspace-heading">
             <div><h1>Genie<span>.</span></h1><p>Your personal food ordering assistant</p></div>
-            <button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={17} /> Browse restaurants <ArrowUpRight size={16} /></button>
+            <div className="workspace-heading-actions"><button className="secondary-button lab-launch" disabled={busy} onClick={() => setShowPlayground(true)}><FlaskConical size={17}/> Test Genie <ArrowUpRight size={14}/></button><button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={17} /> Browse restaurants <ArrowUpRight size={16} /></button></div>
           </div>
           {!geminiConfigured && <div className="fallback-banner"><AlertTriangle size={17} /> Local fallback mode is active. The same commerce and safety tools are available; live Gemini reasoning is not enabled.</div>}
           <div className="workspace-grid">
@@ -808,35 +833,14 @@ export default function TwiggyGeniePage() {
                       <div className="message-main">
                         <div className="message-label">{isUser ? "You" : "Genie"} {!isUser && m.engine && <span className="engine-label">{m.engine}</span>}</div>
                         <div className="message-content">
-                          {!isUser && !!m.toolTrace?.length && (
-                            <div className="trace-list">
-                              <div className="trace-heading"><Terminal size={14}/> MCP activity <span>{m.toolTrace.length} {m.toolTrace.length === 1 ? "call" : "calls"}</span></div>
-                              {m.toolTrace.map((t) => {
-                                const expanded = Boolean(expandedTrace[t.id]);
-                                const running = t.ok === undefined;
-                                return (
-                                  <div key={t.id} className={`trace-item ${t.ok === false ? "trace-blocked" : ""}`}>
-                                    <button aria-expanded={expanded} className="trace-toggle" onClick={() => setExpandedTrace((prev) => ({ ...prev, [t.id]: !expanded }))}>
-                                      <span className={`trace-state ${running ? "running" : t.ok ? "success" : "failed"}`}>{running ? <Loader2 size={14} className="animate-spin"/> : t.ok ? <CheckCircle2 size={14}/> : <AlertTriangle size={14}/>}</span>
-                                      <span className="trace-name"><strong>{TOOL_LABELS[t.tool] ?? t.tool}</strong><code>{t.tool}</code></span>
-                                      {t.guardrail && <span className={`trace-badge ${t.guardrail.startsWith("blocked") ? "blocked" : ""}`}>{t.guardrail}</span>}
-                                      <span className="trace-time">{running ? "Running" : t.durationMs !== undefined ? `${t.durationMs} ms` : t.ok ? "Done" : "Blocked"}</span>
-                                      {expanded ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
-                                    </button>
-                                    {t.summary && <p className="trace-summary">{t.summary}</p>}
-                                    {expanded && <div className="trace-details"><div>Arguments</div><pre>{JSON.stringify(t.args, null, 2)}</pre>{t.result !== undefined && <><div>Result</div><pre>{JSON.stringify(t.result, null, 2)}</pre></>}</div>}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
+                          {!isUser && !!m.toolTrace?.length && <ExecutionTrace items={m.toolTrace} running={sending && m.id === latestAssistant?.id}/>}
                           {m.content ? <div className="message-text">{isUser ? <p>{m.content}</p> : renderFormattedText(m.content)}</div> : <div className="thinking"><span/><span/><span/> <span className="thinking-text">Genie is working…</span></div>}
                           {showConfirm && (
                             <div className="chat-confirm">
                               <div className="heading-with-icon"><ShieldCheck size={21}/><div><strong>{m.requiresHighValue ? "High-value order approval" : "Ready for your approval"}</strong><p>{preview?.total !== undefined ? money(preview.total) : "Review your cart total"} · {m.requiresHighValue ? "Extra confirmation required" : "Nothing is placed until you confirm"}</p></div></div>
                               <button className="confirm-button" disabled={busy} onClick={() => {
                                 if (preview?.expires_at && Date.parse(preview.expires_at) <= Date.now()) { setCartNotice("The preview expired. Ask Genie to preview again."); setMessages((prev) => prev.map((msg) => ({...msg, hasPendingConfirmation: false}))); return; }
-                                sendChat(m.requiresHighValue ? "Yes, I confirm placing this high-value order above ₹2000" : "Yes, confirm and place the order");
+                                sendChat(m.requiresHighValue ? "Yes, I confirm placing this high-value order above ₹2000" : "Yes, place the order");
                               }}><CheckCircle2 size={17}/>{m.requiresHighValue ? "Confirm high-value order" : "Yes, place order"}</button>
                             </div>
                           )}
@@ -855,8 +859,8 @@ export default function TwiggyGeniePage() {
                 <form className="composer" onSubmit={(e) => { e.preventDefault(); sendChat(input); }}>
                   <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2000} aria-label="Message Genie" placeholder={listening ? "Listening continuously… speak naturally, pause anytime, click mic or Send when ready" : "Ask Genie anything about your next meal…"}/>
                   <div className="composer-actions">
-                    <button type="button" className="text-button text-xs px-2" onClick={() => setVoiceLang((l) => l === "en-IN" ? "hi-IN" : "en-IN")} title="Switch voice recognition language">
-                      {voiceLang === "en-IN" ? "EN" : "HI"}
+                    <button type="button" className="text-button text-xs px-2" onClick={() => setVoiceMode((m) => m === "hinglish" ? "en" : "hinglish")} title="Voice transcript mode (always outputs Roman Hinglish/English, never Devanagari)">
+                      {voiceMode === "hinglish" ? "Hinglish" : "EN"}
                     </button>
                     <button type="button" className={`voice-button ${listening ? "listening" : ""}`} onClick={startVoiceInput} aria-label={listening ? "Stop voice input" : "Start continuous voice input"} title={listening ? "Stop listening" : "Continuous voice input"}>{listening ? <MicOff size={20}/> : <Mic size={20}/>}</button>
                     <button type="submit" className="send-button" disabled={busy || !input.trim()} aria-label="Send message">{sending ? <Loader2 size={18} className="animate-spin"/> : <Send size={18}/>} <span>Send</span></button>
@@ -957,6 +961,7 @@ export default function TwiggyGeniePage() {
         requestAnimationFrame(() => document.getElementById("order-tracker")?.scrollIntoView({ behavior: "smooth", block: "center" }));
       }}/>}
       {showObservability && <ObservabilityModal token={token} onClose={() => setShowObservability(false)} />}
+      {showPlayground && <EvaluatorPlayground onClose={() => setShowPlayground(false)}/>}
     </div>
   );
 }

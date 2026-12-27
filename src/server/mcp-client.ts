@@ -1,5 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { AuthenticatedUser } from "./commerce";
+import { createTwiggyMcpServer } from "./mcp";
 
 export interface McpToolSpec {
   name: string;
@@ -17,8 +20,27 @@ export interface McpCallResult {
 export async function withMcpClient<T>(
   bearerToken: string,
   fn: (client: Client) => Promise<T>,
-  explicitMcpUrl?: string
+  explicitMcpUrl?: string,
+  user?: AuthenticatedUser
 ): Promise<T> {
+  // When running in-process (e.g. Vercel serverless /api/chat), connect the MCP Client
+  // directly to the exact same createTwiggyMcpServer(user) via InMemoryTransport so
+  // Deployment Protection, cold-start loopbacks, or internal routing can never break the agent.
+  if (user && !process.env.MCP_INTERNAL_URL) {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpServer = createTwiggyMcpServer(user);
+    const client = new Client({ name: "twiggy-genie-agent", version: "1.0.0" });
+
+    await mcpServer.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      return await fn(client);
+    } finally {
+      await client.close().catch(() => {});
+      await mcpServer.close().catch(() => {});
+    }
+  }
+
   const port = Number(process.env.PORT || 3000);
   const vercelHost = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}/mcp` : undefined;
   const mcpUrl = new URL(

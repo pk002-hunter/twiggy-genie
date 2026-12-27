@@ -1,26 +1,19 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { prisma } from "@/server/db";
 import { ensureSeeded } from "@/server/seed";
-import { generateBearerToken, hashPassword } from "@/lib/auth-crypto";
+import { hashPassword } from "@/lib/auth-crypto";
+import { issueBearerToken, signupSchema } from "@/server/auth";
+import { LIMITS, webClientKey, webRateLimit } from "@/server/security";
 import { getCityMeta, normalizeCity } from "@/lib/geo";
 import { normalizeDiet, parseAllergens } from "@/lib/guardrails";
 import { toAuthenticatedUser } from "@/server/commerce";
 
 export const dynamic = "force-dynamic";
-
-const signupSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
-  name: z.string().min(1).max(80),
-  address: z.string().min(3).max(200).optional(),
-  city: z.string().optional(),
-  diet: z.enum(["veg", "jain", "eggetarian", "nonveg", "non-veg"]).optional(),
-  allergens: z.array(z.string()).optional(),
-  defaultBudget: z.number().int().min(50).max(50000).optional(),
-});
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  const limited = webRateLimit("signup", webClientKey(req), LIMITS.signup);
+  if (limited) return limited;
   await ensureSeeded();
   const body = await req.json().catch(() => null);
   const parsed = signupSchema.safeParse(body);
@@ -58,8 +51,7 @@ export async function POST(req: Request) {
     },
   });
 
-  const token = generateBearerToken();
-  await prisma.authToken.create({ data: { token, userId: user.id } });
+  const token = await issueBearerToken(user.id);
 
   return NextResponse.json({ token, user: toAuthenticatedUser(user) }, { status: 201 });
 }

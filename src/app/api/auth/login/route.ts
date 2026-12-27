@@ -1,18 +1,15 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { prisma } from "@/server/db";
 import { ensureSeeded } from "@/server/seed";
-import { generateBearerToken, verifyPassword } from "@/lib/auth-crypto";
-import { toAuthenticatedUser } from "@/server/commerce";
+import { loginAccount, loginSchema } from "@/server/auth";
+import { LIMITS, webClientKey, webRateLimit } from "@/server/security";
+import { webErrorResponse } from "@/server/web-auth";
 
 export const dynamic = "force-dynamic";
-
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
-});
+export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  const ipLimit = webRateLimit("login-ip", webClientKey(req), LIMITS.loginIp);
+  if (ipLimit) return ipLimit;
   await ensureSeeded();
   const body = await req.json().catch(() => null);
   const parsed = loginSchema.safeParse(body);
@@ -24,16 +21,17 @@ export async function POST(req: Request) {
   }
 
   const email = parsed.data.email.toLowerCase().trim();
-  const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
+  const accountLimit = webRateLimit("login-account", email, LIMITS.login);
+  if (accountLimit) return accountLimit;
+  try {
+  const result = await loginAccount(email, parsed.data.password);
+  if (!result) {
     return NextResponse.json(
       { error: "INVALID_CREDENTIALS", message: "Invalid email or password." },
       { status: 401 }
     );
   }
 
-  const token = generateBearerToken();
-  await prisma.authToken.create({ data: { token, userId: user.id } });
-
-  return NextResponse.json({ token, user: toAuthenticatedUser(user) });
+  return NextResponse.json(result);
+  } catch (err) { return webErrorResponse(err); }
 }

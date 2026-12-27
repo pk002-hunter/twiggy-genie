@@ -1,15 +1,13 @@
 import { NextResponse } from "next/server";
 import { authenticateBearerToken } from "./auth";
 import { AuthenticatedUser, CommerceError } from "./commerce";
+import { isBearerToken } from "../lib/auth-crypto";
 
 export function extractBearerFromWebRequest(req: Request): string | null {
   const auth = req.headers.get("authorization");
-  if (auth && auth.toLowerCase().startsWith("bearer ")) {
-    return auth.slice(7).trim();
-  }
-  const url = new URL(req.url);
-  const queryToken = url.searchParams.get("token");
-  return queryToken?.trim() || null;
+  if (!auth || !/^Bearer /i.test(auth)) return null;
+  const token = auth.slice(7).trim();
+  return isBearerToken(token) ? token : null;
 }
 
 export async function requireWebAuth(
@@ -51,7 +49,7 @@ export function webErrorResponse(err: unknown): NextResponse {
   return NextResponse.json(
     {
       error: "INTERNAL_ERROR",
-      message: err instanceof Error ? err.message : "Internal server error",
+      message: "Internal server error",
     },
     { status: 500 }
   );

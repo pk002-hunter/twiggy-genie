@@ -3,29 +3,39 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { authenticateBearerToken } from "@/server/auth";
 import { extractBearerFromWebRequest } from "@/server/web-auth";
 import { createTwiggyMcpServer } from "@/server/mcp";
+import { isAllowedMcpOrigin, webRateLimit, LIMITS, webClientKey } from "@/server/security";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, mcp-session-id",
   "Access-Control-Expose-Headers": "mcp-session-id",
 };
 
-function withCors(res: Response): Response {
+function corsHeaders(req: Request) {
+  const origin = req.headers.get("origin");
+  return { ...CORS_HEADERS, ...(origin && isAllowedMcpOrigin(origin) ? { "Access-Control-Allow-Origin": origin } : {}), Vary: "Origin", "Cache-Control": "no-store" };
+}
+
+function withCors(res: Response, req: Request): Response {
   const headers = new Headers(res.headers);
-  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+  for (const [k, v] of Object.entries(corsHeaders(req))) {
     headers.set(k, v);
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-export async function OPTIONS() {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export async function OPTIONS(req: Request) {
+  if (!isAllowedMcpOrigin(req.headers.get("origin"))) return new Response(null, { status: 403 });
+  return new Response(null, { status: 204, headers: corsHeaders(req) });
 }
 
 async function handleMcp(req: Request): Promise<Response> {
+  if (!isAllowedMcpOrigin(req.headers.get("origin"))) return NextResponse.json({ error: "FORBIDDEN_ORIGIN" }, { status: 403 });
+  const ipLimited = webRateLimit("mcp-ip", webClientKey(req), { count: 1200, window: 60_000 });
+  if (ipLimited) return ipLimited;
   const token = extractBearerFromWebRequest(req);
   if (!token) {
     return NextResponse.json(
@@ -41,6 +51,9 @@ async function handleMcp(req: Request): Promise<Response> {
       { status: 401, headers: CORS_HEADERS }
     );
   }
+  const limited = webRateLimit("mcp", user.id, LIMITS.mcp);
+  if (limited) return limited;
+  if (Number(req.headers.get("content-length")) > 131072) return NextResponse.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 });
 
   // Normalize Accept: */* on POST so curl/fetch callers work smoothly with Streamable HTTP
   let normalizedReq = req;
@@ -68,7 +81,7 @@ async function handleMcp(req: Request): Promise<Response> {
   try {
     await server.connect(transport);
     const response = await transport.handleRequest(normalizedReq);
-    return withCors(response);
+    return withCors(response, req);
   } catch (err) {
     console.error("MCP request error:", err);
     return NextResponse.json(
@@ -76,7 +89,7 @@ async function handleMcp(req: Request): Promise<Response> {
         jsonrpc: "2.0",
         error: {
           code: -32603,
-          message: err instanceof Error ? err.message : "Internal MCP server error",
+          message: "Internal MCP server error",
         },
         id: null,
       },

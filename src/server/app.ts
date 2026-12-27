@@ -4,14 +4,17 @@ import { createAuthRouter } from "./auth";
 import { createCommerceRouter } from "./routes";
 import { createMcpRouter } from "./mcp";
 import { createChatRouter } from "./chat-routes";
+import { securityHeaders, isAllowedMcpOrigin } from "./security";
 
 export function createExpressApp() {
   const app = express();
+  app.disable("x-powered-by");
+  app.use(securityHeaders);
 
   app.use(
     cors({
-      origin: true,
-      credentials: true,
+      origin: (origin, callback) => callback(null, origin && isAllowedMcpOrigin(origin) ? origin : false),
+      credentials: false,
       exposedHeaders: ["mcp-session-id"],
     })
   );
@@ -26,8 +29,8 @@ export function createExpressApp() {
     });
   });
 
-  app.use("/api", express.json({ limit: "2mb" }));
-  app.use("/mcp", express.json({ limit: "2mb" }));
+  app.use("/api", express.json({ limit: "64kb" }));
+  app.use("/mcp", express.json({ limit: "128kb" }));
 
   app.use("/api", createAuthRouter());
   app.use("/api", createCommerceRouter());

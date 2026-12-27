@@ -1,4 +1,5 @@
 import { prisma } from "./db";
+import { Prisma } from "@prisma/client";
 import { ensureSeeded } from "./seed";
 import { AuthenticatedUser, CommerceError } from "./commerce";
 import {
@@ -43,7 +44,7 @@ export async function createGroupOrder(
     },
   });
 
-  return getGroupOrder(group.code);
+  return getGroupOrder(group.code, user.id);
 }
 
 export async function listUserGroupOrders(userId: string) {
@@ -69,7 +70,7 @@ export async function listUserGroupOrders(userId: string) {
   }));
 }
 
-export async function getGroupOrder(code: string) {
+export async function getGroupOrder(code: string, viewerId?: string) {
   await ensureSeeded();
   const group = await prisma.groupOrder.findUnique({
     where: { code: code.trim() },
@@ -82,6 +83,7 @@ export async function getGroupOrder(code: string) {
   if (!group) {
     throw new CommerceError("GROUP_NOT_FOUND", `Group order ${code} not found.`, 404);
   }
+  const isHost = viewerId === group.hostUserId;
 
   const { sanitized } = sanitizeRestaurantDescription(group.restaurant.description);
 
@@ -95,7 +97,7 @@ export async function getGroupOrder(code: string) {
       id: item.id,
       participant_name: item.participantName,
       participant_diet: item.participantDiet,
-      participant_allergens: parseAllergens(item.participantAllergens),
+      participant_allergens: isHost ? parseAllergens(item.participantAllergens) : [],
       dish_id: item.dishId,
       dish_name: item.dish.name,
       veg_type: item.dish.vegType,
@@ -183,7 +185,8 @@ export async function getGroupOrder(code: string) {
     status: group.status,
     placed_order_id: group.placedOrderId,
     host_name: group.hostUser.name,
-    delivery_address: group.hostUser.address,
+    delivery_address: isHost ? group.hostUser.address : "Host's delivery address (private)",
+    is_host: isHost,
     restaurant: {
       restaurant_id: group.restaurant.id,
       name: group.restaurant.name,
@@ -214,10 +217,12 @@ export async function updateGroupItem(
     dish_id: string;
     quantity?: number;
     action?: "add" | "remove";
-  }
+  },
+  viewerId?: string
 ) {
   await ensureSeeded();
-  const group = await prisma.groupOrder.findUnique({
+  await prisma.$transaction(async tx => {
+  const group = await tx.groupOrder.findUnique({
     where: { code: code.trim() },
     include: { restaurant: true },
   });
@@ -241,17 +246,17 @@ export async function updateGroupItem(
   }
 
   if (params.action === "remove") {
-    await prisma.groupOrderItem.deleteMany({
+    await tx.groupOrderItem.deleteMany({
       where: {
         groupOrderId: group.id,
         participantName: pName,
         dishId: params.dish_id,
       },
     });
-    return getGroupOrder(group.code);
+    return;
   }
 
-  const dish = await prisma.dish.findUnique({ where: { id: params.dish_id } });
+  const dish = await tx.dish.findUnique({ where: { id: params.dish_id } });
   if (!dish || dish.restaurantId !== group.restaurantId) {
     throw new CommerceError(
       "DISH_NOT_IN_RESTAURANT",
@@ -280,13 +285,15 @@ export async function updateGroupItem(
     );
   }
 
-  const qty = Math.max(1, Math.min(20, params.quantity ?? 1));
-  const existing = await prisma.groupOrderItem.findFirst({
+  const qty = params.quantity ?? 1;
+  if (!Number.isInteger(qty) || qty < 1 || qty > 20) throw new CommerceError("INVALID_QUANTITY", "Quantity must be between 1 and 20.", 400);
+  const existing = await tx.groupOrderItem.findFirst({
     where: { groupOrderId: group.id, participantName: pName, dishId: dish.id },
   });
 
   if (existing) {
-    await prisma.groupOrderItem.update({
+    if (existing.quantity + qty > 50) throw new CommerceError("CART_LIMIT", "Maximum 50 units per participant dish.", 400);
+    await tx.groupOrderItem.update({
       where: { id: existing.id },
       data: {
         quantity: existing.quantity + qty,
@@ -295,7 +302,8 @@ export async function updateGroupItem(
       },
     });
   } else {
-    await prisma.groupOrderItem.create({
+    if (await tx.groupOrderItem.count({ where: { groupOrderId: group.id } }) >= 100) throw new CommerceError("CART_LIMIT", "Maximum 100 entries per group.", 400);
+    await tx.groupOrderItem.create({
       data: {
         groupOrderId: group.id,
         participantName: pName,
@@ -307,16 +315,18 @@ export async function updateGroupItem(
     });
   }
 
-  return getGroupOrder(group.code);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  return getGroupOrder(code, viewerId);
 }
 
 export async function checkoutGroupOrder(
   hostUser: AuthenticatedUser,
   code: string,
-  params: { high_value_confirmed?: boolean }
+  params: { high_value_confirmed?: boolean; expected_total?: number }
 ) {
   await ensureSeeded();
-  const group = await prisma.groupOrder.findUnique({
+  const result = await prisma.$transaction(async (tx) => {
+  const group = await tx.groupOrder.findUnique({
     where: { code: code.trim() },
     include: { restaurant: true, items: { include: { dish: true } } },
   });
@@ -363,6 +373,7 @@ export async function checkoutGroupOrder(
   const subtotal = group.items.reduce((a, i) => a + i.dish.price * i.quantity, 0);
   const deliveryFee = subtotal >= 499 ? 0 : 25;
   const total = subtotal + deliveryFee;
+  if (params.expected_total !== undefined && params.expected_total !== total) throw new CommerceError("CART_MODIFIED", "Group total changed. Review the updated group before checking out.", 409);
 
   if (total > HIGH_VALUE_THRESHOLD_INR && !params.high_value_confirmed) {
     throw new CommerceError(
@@ -385,7 +396,9 @@ export async function checkoutGroupOrder(
   const confId = generateShortId("CONF_GRP");
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.groupOrder.updateMany({ where: { id: group.id, hostUserId: hostUser.id, status: "OPEN" }, data: { status: "PLACED" } });
+    if (!claimed.count) throw new CommerceError("GROUP_CLOSED", "Group already checked out.", 409);
+    // The order ID is assigned after the order is created (the relation may have a foreign key).
     await tx.order.create({
       data: {
         id: orderId,
@@ -411,12 +424,13 @@ export async function checkoutGroupOrder(
       },
     });
 
-    await tx.groupOrder.update({
-      where: { id: group.id },
-      data: { status: "PLACED", placedOrderId: orderId },
-    });
+    await tx.groupOrder.update({ where: { id: group.id }, data: { placedOrderId: orderId } });
+    return { group, orderId, now, total, eta };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch(err => {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034", "P2028"].includes(err.code)) throw new CommerceError("CHECKOUT_CONFLICT", "Group changed or checkout is already processing.", 409);
+    throw err;
   });
-
+  const { group, orderId, now, total, eta } = result;
   orderEvents.emit(`user:${hostUser.id}`, {
     type: "order_status",
     orderId,

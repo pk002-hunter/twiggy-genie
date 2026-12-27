@@ -7,6 +7,7 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (password.length > 128 || !/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(storedHash)) return false;
   const [salt, keyHex] = storedHash.split(":");
   if (!salt || !keyHex) return false;
   const derived = crypto.scryptSync(password, salt, 64);
@@ -19,8 +20,17 @@ export function generateBearerToken(): string {
   return `twg_${crypto.randomBytes(24).toString("hex")}`;
 }
 
+export function isBearerToken(token: string): boolean {
+  return /^twg_[a-f0-9]{48}$/.test(token);
+}
+
+// Store only a digest of a high-entropy bearer credential, not the credential itself.
+export function hashBearerToken(token: string): string {
+  return "sha256:" + crypto.createHash("sha256").update(token).digest("hex");
+}
+
 export function generateShortId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+  return `${prefix}_${crypto.randomBytes(16).toString("hex").toUpperCase()}`;
 }
 
 export function computeCartHash(

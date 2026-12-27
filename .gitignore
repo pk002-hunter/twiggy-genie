@@ -13,3 +13,6 @@ tsconfig.tsbuildinfo
 next-env.d.ts
 CODEX_HANDOFF.md
 features_more.md
+
+.vercel
+.env*

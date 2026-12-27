@@ -1,16 +1,21 @@
 import { listOrders } from "@/server/commerce";
 import { orderEvents } from "@/server/simulator";
 import { requireWebAuth } from "@/server/web-auth";
+import { authenticateBearerToken } from "@/server/auth";
+import { webRateLimit } from "@/server/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const auth = await requireWebAuth(req);
   if ("error" in auth) return auth.error;
+  const limited = webRateLimit("order-stream", auth.user.id, { count: 12, window: 60_000 });
+  if (limited) return limited;
 
   const encoder = new TextEncoder();
   const lastStatuses = new Map<string, string>();
   let closed = false;
+  let cleanup = () => { closed = true; };
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -34,6 +39,7 @@ export async function GET(req: Request) {
       } catch {
         // ignore initial fetch errors
       }
+      if (closed || req.signal.aborted) { try { controller.close(); } catch {} return; }
 
       const channel = `user:${auth.user.id}`;
       const onEvent = (payload: unknown) => {
@@ -49,6 +55,7 @@ export async function GET(req: Request) {
       const pollTimer = setInterval(async () => {
         if (closed) return;
         try {
+          if (!await authenticateBearerToken(auth.token)) { cleanup(); return; }
           const orders = await listOrders(auth.user);
           for (const o of orders) {
             const prev = lastStatuses.get(o.order_id);
@@ -80,18 +87,23 @@ export async function GET(req: Request) {
         }
       }, 15000);
 
-      req.signal.addEventListener("abort", () => {
+      const maxLife = setTimeout(() => cleanup(), 90_000);
+      cleanup = () => {
         closed = true;
         clearInterval(pollTimer);
         clearInterval(keepAlive);
+        clearTimeout(maxLife);
         orderEvents.off(channel, onEvent);
+        req.signal.removeEventListener("abort", cleanup);
         try {
           controller.close();
         } catch {
           // already closed
         }
-      });
+      };
+      req.signal.addEventListener("abort", cleanup, { once: true });
     },
+    cancel() { cleanup(); },
   });
 
   return new Response(stream, {

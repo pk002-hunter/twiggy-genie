@@ -43,11 +43,12 @@ export async function syncOrderStatus(orderId: string) {
 
   const nextStatus = computeSimulatedStatus(order.placedAt, order.status);
   if (nextStatus !== order.status) {
-    const updated = await prisma.order.update({
-      where: { id: order.id },
+    const changed = await prisma.order.updateMany({
+      where: { id: order.id, status: order.status },
       data: { status: nextStatus, statusUpdatedAt: new Date() },
-      include: { restaurant: true, items: true },
     });
+    const updated = await prisma.order.findUnique({ where: { id: orderId }, include: { restaurant: true, items: true } });
+    if (!updated || !changed.count) return updated;
     orderEvents.emit(`user:${updated.userId}`, {
       type: "order_status",
       orderId: updated.id,
@@ -81,14 +82,15 @@ export function startOrderSimulator() {
       for (const order of activeOrders) {
         const nextStatus = computeSimulatedStatus(order.placedAt, order.status, now);
         if (nextStatus !== order.status) {
-          const updated = await prisma.order.update({
-            where: { id: order.id },
+          const changed = await prisma.order.updateMany({
+            where: { id: order.id, status: order.status },
             data: { status: nextStatus, statusUpdatedAt: now },
           });
-          orderEvents.emit(`user:${updated.userId}`, {
+          if (!changed.count) continue;
+          orderEvents.emit(`user:${order.userId}`, {
             type: "order_status",
-            orderId: updated.id,
-            status: updated.status,
+            orderId: order.id,
+            status: nextStatus,
             restaurantName: order.restaurant.name,
             updatedAt: now.toISOString(),
           });

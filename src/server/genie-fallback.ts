@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { AuthenticatedUser } from "./commerce";
 import { callMcpTool } from "./mcp-client";
+import { CheckoutPreview, getCheckoutPreview, isExplicitCheckoutConsent, isExplicitCancelIntent } from "../lib/checkout-consent";
 
 export interface ToolTraceItem {
   id: string;
@@ -10,6 +11,7 @@ export interface ToolTraceItem {
   durationMs: number;
   summary: string;
   guardrail?: string;
+  checkoutPreview?: CheckoutPreview;
 }
 
 export interface FallbackRunResult {
@@ -72,7 +74,8 @@ export async function runFallbackAgent(
   client: Client,
   user: AuthenticatedUser,
   message: string,
-  emit: (event: string, data: unknown) => void
+  emit: (event: string, data: unknown) => void,
+  approvedPreview?: CheckoutPreview
 ): Promise<FallbackRunResult> {
   const trace: ToolTraceItem[] = [];
   const lower = message.trim().toLowerCase();
@@ -89,6 +92,7 @@ export async function runFallbackAgent(
       durationMs: res.durationMs,
       summary: res.ok ? `${tool} succeeded (${res.durationMs}ms)` : res.rawText,
       ...(guardrail ? { guardrail } : {}),
+      ...(tool === "preview_order" && res.ok ? { checkoutPreview: getCheckoutPreview(res.data) } : {}),
     };
     trace.push(item);
     emit("tool_result", { ...item, result: res.data });
@@ -117,7 +121,7 @@ export async function runFallbackAgent(
     };
   }
 
-  if (/\b(cancel)\b/i.test(lower)) {
+  if (isExplicitCancelIntent(message)) {
     const tr = await execTool("track_order", {});
     if (!tr.ok) return { reply: "No active order found to cancel.", toolTrace: trace, engine: "offline-fallback" };
     const o = tr.data as { order_id: string };
@@ -127,12 +131,15 @@ export async function runFallbackAgent(
   }
 
   // 2. Confirmation intent ("yes", "confirm", "haan", "order kar do")
-  const isConfirm = /^(yes|yeah|yep|confirm|ok|okay|sure|haan|ha|place it|order it|confirm high value|yes confirm)\b/i.test(lower);
+  const isConfirm = isExplicitCheckoutConsent(message, approvedPreview);
   if (isConfirm && !cartData.empty) {
-    const prev = await execTool("preview_order", {}, "confirmation_id_minted");
-    if (!prev.ok) return { reply: `Cannot preview order: ${prev.rawText}`, toolTrace: trace, engine: "offline-fallback" };
-    const p = prev.data as { confirmation_id: string; total: number; requires_high_value_confirm: boolean };
-    const highValueConfirmed = p.requires_high_value_confirm && /high|2000|2,000|confirm/i.test(lower) && trace.length > 0;
+    if (!approvedPreview) {
+      const prev = await execTool("preview_order", {}, "confirmation_id_minted");
+      const p = getCheckoutPreview(prev.data);
+      return { reply: p ? `Please review the total ₹${p.total} first. Confirmation: ${p.confirmation_id}. Reply ${p.requires_high_value_confirm ? `"yes, confirm ₹${p.total}"` : '"yes"'} to place the order.` : "Unable to preview the order.", toolTrace: trace, engine: "offline-fallback" };
+    }
+    const p = approvedPreview;
+    const highValueConfirmed = p.requires_high_value_confirm;
     const placed = await execTool(
       "place_order",
       { confirmation_id: p.confirmation_id, ...(p.requires_high_value_confirm ? { high_value_confirmed: true } : {}) },

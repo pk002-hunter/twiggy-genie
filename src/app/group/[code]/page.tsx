@@ -64,6 +64,7 @@ interface GroupOrderData {
   placed_order_id: string | null;
   host_name: string;
   delivery_address: string;
+  is_host: boolean;
   restaurant: {
     restaurant_id: string;
     name: string;
@@ -112,14 +113,16 @@ export default function GroupOrderPage() {
   const [hostToken, setHostToken] = useState<string | null>(null);
 
   useEffect(() => {
-    const saved = localStorage.getItem("twiggy_token");
+    const saved = sessionStorage.getItem("twiggy_token");
     if (saved) setHostToken(saved);
   }, []);
+
+  useEffect(() => { setHighValueConfirmed(false); }, [group?.total]);
 
   async function loadGroup() {
     if (!code) return;
     try {
-      const res = await fetch(`/api/group/${encodeURIComponent(code)}`);
+      const res = await fetch(`/api/group/${encodeURIComponent(code)}`, { headers: hostToken ? { Authorization: `Bearer ${hostToken}` } : {} });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Group order not found.");
       setGroup(data);
@@ -136,7 +139,7 @@ export default function GroupOrderPage() {
     const t = setInterval(loadGroup, 5000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code]);
+  }, [code, hostToken]);
 
   function toggleAllergen(a: string) {
     setAllergens((prev) => (prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a]));
@@ -154,7 +157,7 @@ export default function GroupOrderPage() {
     try {
       const res = await fetch(`/api/group/${encodeURIComponent(code)}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(hostToken ? { Authorization: `Bearer ${hostToken}` } : {}) },
         body: JSON.stringify({
           participant_name: pName || participantName || "Friend",
           diet,
@@ -179,7 +182,7 @@ export default function GroupOrderPage() {
   }
 
   async function handleHostCheckout() {
-    if (!hostToken) {
+    if (!hostToken || !group?.is_host) {
       setFeedback("Log in as the group host on the main page to place this order.");
       return;
     }
@@ -192,7 +195,7 @@ export default function GroupOrderPage() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${hostToken}`,
         },
-        body: JSON.stringify({ high_value_confirmed: highValueConfirmed }),
+        body: JSON.stringify({ high_value_confirmed: highValueConfirmed, expected_total: group.total }),
       });
       const data = await res.json();
       if (!res.ok) {
