@@ -1,15 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm run vercel-build",
-  "functions": {
-    "api/chat/route.ts": {
-      "maxDuration": 60
-    },
-    "mcp/route.ts": {
-      "maxDuration": 60
-    },
-    "api/orders/stream/route.ts": {
-      "maxDuration": 60
-    }
-  }
+  "buildCommand": "npm run vercel-build"
 }
