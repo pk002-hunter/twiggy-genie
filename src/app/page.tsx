@@ -39,6 +39,7 @@ import {
   Settings,
   Activity,
   FlaskConical,
+  Users,
 } from "lucide-react";
 import { AuthScreen, UserProfile } from "@/components/AuthScreen";
 import { ProfileModal } from "@/components/ProfileModal";
@@ -47,9 +48,17 @@ import { ExplorerModal } from "@/components/ExplorerModal";
 import { OrderHistoryModal } from "@/components/OrderHistoryModal";
 import { ObservabilityModal } from "@/components/ObservabilityModal";
 import { EvaluatorPlayground } from "@/components/EvaluatorPlayground";
+import { GroupOrderModal } from "@/components/GroupOrderModal";
 import { ExecutionTrace, type ToolTraceItem } from "@/components/ExecutionTrace";
 
 import { toRomanHinglish } from "@/lib/hinglish";
+import {
+  dedupeOverlapTranscript,
+  pickBestSpeechAlternative,
+  pickModernVoice,
+  prepareSpeechText,
+  rankModernVoices,
+} from "@/lib/voice";
 
 interface ChatMsg {
   id: string;
@@ -190,13 +199,23 @@ export default function TwiggyGeniePage() {
   const [showHistory, setShowHistory] = useState(false);
   const [showObservability, setShowObservability] = useState(false);
   const [showPlayground, setShowPlayground] = useState(false);
+  const [showGroupModal, setShowGroupModal] = useState(false);
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [micEngine, setMicEngine] = useState<"live" | "ai">("live");
   const [voiceMode, setVoiceMode] = useState<"hinglish" | "en">("hinglish");
   const [autoSpeak, setAutoSpeak] = useState(false);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [selectedVoice, setSelectedVoice] = useState("auto");
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const keepListeningRef = useRef(false);
   const finalizedTranscriptRef = useRef("");
+  const pendingInterimRef = useRef("");
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const [orderStream, setOrderStream] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [cartBusy, setCartBusy] = useState(false);
@@ -214,6 +233,24 @@ export default function TwiggyGeniePage() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const syncVoices = () => setVoices(window.speechSynthesis.getVoices());
+    syncVoices();
+    window.speechSynthesis.addEventListener("voiceschanged", syncVoices);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", syncVoices);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      keepListeningRef.current = false;
+      recognitionRef.current?.stop();
+      mediaRecorderRef.current?.stop();
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   // Restore session
   useEffect(() => {
@@ -342,9 +379,16 @@ export default function TwiggyGeniePage() {
     const trimmed = text.trim();
     if (!trimmed || !token || sending || cartBusy) return;
 
-    if (keepListeningRef.current) {
-      keepListeningRef.current = false;
-      recognitionRef.current?.stop();
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    keepListeningRef.current = false;
+    finalizedTranscriptRef.current = "";
+    pendingInterimRef.current = "";
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
       setListening(false);
     }
     setInput("");
@@ -460,13 +504,8 @@ export default function TwiggyGeniePage() {
                   : m
               )
             );
-            if (autoSpeak && payload.reply && "speechSynthesis" in window) {
-              window.speechSynthesis.cancel();
-              const utt = new SpeechSynthesisUtterance(String(payload.reply).replace(/[*`#]/g, ""));
-              utt.lang = "en-IN";
-              utt.onend = utt.onerror = () => setSpeakingId(null);
-              setSpeakingId(botMsgId);
-              window.speechSynthesis.speak(utt);
+            if (autoSpeak && payload.reply) {
+              speakText(String(payload.reply), botMsgId);
             }
             refreshWorkspaceData(token).catch(() => {});
           } else if (eventType === "error") {
@@ -603,9 +642,181 @@ export default function TwiggyGeniePage() {
   }
 
   function stopVoiceInput() {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
     keepListeningRef.current = false;
+    if (pendingInterimRef.current) {
+      finalizedTranscriptRef.current = dedupeOverlapTranscript(
+        finalizedTranscriptRef.current,
+        pendingInterimRef.current
+      );
+      pendingInterimRef.current = "";
+      setInput(finalizedTranscriptRef.current);
+    }
     recognitionRef.current?.stop();
-    setListening(false);
+    recognitionRef.current = null;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    } else {
+      setListening(false);
+    }
+  }
+
+  async function startAiMicCapture() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setCartNotice("Microphone recording is not supported in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : "";
+      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        setListening(false);
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        if (!chunks.length || !token) return;
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size < 400) return;
+        setTranscribing(true);
+        try {
+          const form = new FormData();
+          form.append("audio", blob, "voice.webm");
+          form.append("mode", voiceMode);
+          const res = await fetch("/api/voice/transcribe", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: form,
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.message || "Audio transcription failed.");
+          if (data.transcript) {
+            setInput((prev) => dedupeOverlapTranscript(prev, data.transcript));
+          } else {
+            setCartNotice("Could not hear words clearly. Try speaking closer to the mic.");
+          }
+        } catch (err) {
+          setCartNotice(err instanceof Error ? err.message : "Could not transcribe voice clip.");
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      setListening(true);
+      recorder.start(250);
+    } catch {
+      setListening(false);
+      setCartNotice("Microphone permission denied.");
+    }
+  }
+
+  function startLiveRecognitionSession(
+    SpeechRec: new () => {
+      lang: string;
+      continuous: boolean;
+      interimResults: boolean;
+      maxAlternatives?: number;
+      onresult: (e: {
+        resultIndex: number;
+        results: ArrayLike<{ isFinal: boolean; length: number; [k: number]: { transcript: string; confidence?: number } }>;
+      }) => void;
+      onerror: (e: { error?: string }) => void;
+      onend: () => void;
+      start: () => void;
+      stop: () => void;
+    }
+  ) {
+    const rec = new SpeechRec();
+    rec.lang = "en-IN";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 3;
+    recognitionRef.current = rec;
+
+    rec.onresult = (e) => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const resultItem = e.results[i];
+        const alts: Array<{ transcript: string; confidence?: number }> = [];
+        for (let a = 0; a < Math.min(resultItem.length ?? 1, 3); a++) {
+          if (resultItem[a]?.transcript) alts.push(resultItem[a]);
+        }
+        const rawSegment = pickBestSpeechAlternative(alts);
+        const segment = toRomanHinglish(rawSegment);
+        if (!segment) continue;
+        if (resultItem.isFinal) {
+          finalizedTranscriptRef.current = dedupeOverlapTranscript(finalizedTranscriptRef.current, segment);
+          pendingInterimRef.current = "";
+        } else {
+          interim = [interim, segment].filter(Boolean).join(" ");
+        }
+      }
+      pendingInterimRef.current = interim;
+      const combined = interim
+        ? dedupeOverlapTranscript(finalizedTranscriptRef.current, interim)
+        : finalizedTranscriptRef.current;
+      setInput(combined);
+    };
+
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        keepListeningRef.current = false;
+        recognitionRef.current = null;
+        setListening(false);
+        setCartNotice("Microphone permission denied.");
+        return;
+      }
+      if (e.error === "network") {
+        keepListeningRef.current = false;
+        recognitionRef.current = null;
+        setListening(false);
+        setMicEngine("ai");
+        void startAiMicCapture();
+      }
+    };
+
+    rec.onend = () => {
+      if (pendingInterimRef.current) {
+        finalizedTranscriptRef.current = dedupeOverlapTranscript(
+          finalizedTranscriptRef.current,
+          pendingInterimRef.current
+        );
+        pendingInterimRef.current = "";
+        setInput(finalizedTranscriptRef.current);
+      }
+      recognitionRef.current = null;
+      if (keepListeningRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          if (keepListeningRef.current) startLiveRecognitionSession(SpeechRec);
+        }, 120);
+        return;
+      }
+      setListening(false);
+    };
+
+    try {
+      rec.start();
+    } catch {
+      keepListeningRef.current = false;
+      recognitionRef.current = null;
+      setListening(false);
+    }
   }
 
   function startVoiceInput() {
@@ -613,84 +824,59 @@ export default function TwiggyGeniePage() {
       stopVoiceInput();
       return;
     }
+    if (transcribing) return;
+
+    if (micEngine === "ai") {
+      void startAiMicCapture();
+      return;
+    }
 
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
         .SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
-    if (!SpeechRec) { setCartNotice("Voice input is not supported in this browser."); return; }
-
-    type SpeechResultEvent = {
-      resultIndex: number;
-      results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-    };
-
-    const rec = new SpeechRec() as {
-      lang: string;
-      continuous: boolean;
-      interimResults: boolean;
-      onresult: (e: SpeechResultEvent) => void;
-      onerror: (e: { error?: string }) => void;
-      onend: () => void;
-      start: () => void;
-      stop: () => void;
-    };
-    // Always use en-IN (Roman script) + transliterate any Devanagari into Roman Hinglish
-    rec.lang = "en-IN";
-    rec.continuous = true;
-    rec.interimResults = true;
+    if (!SpeechRec) {
+      setMicEngine("ai");
+      void startAiMicCapture();
+      return;
+    }
 
     finalizedTranscriptRef.current = input.trim();
+    pendingInterimRef.current = "";
     keepListeningRef.current = true;
-    recognitionRef.current = rec;
     setListening(true);
+    startLiveRecognitionSession(SpeechRec as Parameters<typeof startLiveRecognitionSession>[0]);
+  }
 
-    rec.onresult = (e) => {
-      let interim = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const rawSegment = e.results[i][0]?.transcript?.trim() ?? "";
-        const segment = toRomanHinglish(rawSegment);
-        if (!segment) continue;
-        if (e.results[i].isFinal) {
-          finalizedTranscriptRef.current = [finalizedTranscriptRef.current, segment]
-            .filter(Boolean)
-            .join(" ");
-        } else {
-          interim = [interim, segment].filter(Boolean).join(" ");
-        }
-      }
-      setInput([finalizedTranscriptRef.current, interim].filter(Boolean).join(" "));
-    };
-    rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        keepListeningRef.current = false;
-        setListening(false);
-        setCartNotice("Microphone permission denied.");
-      }
-    };
-    rec.onend = () => {
-      if (keepListeningRef.current) {
-        try {
-          rec.start();
-          return;
-        } catch {
-          // fall through to stop
-        }
-      }
-      setListening(false);
-    };
-    try { rec.start(); } catch { keepListeningRef.current = false; setListening(false); }
+  function speakText(rawText: string, messageId: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const spoken = prepareSpeechText(rawText);
+    if (!spoken) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    const availableVoices = voices.length ? voices : window.speechSynthesis.getVoices();
+    const voice = pickModernVoice(availableVoices, selectedVoice);
+    if (voice) {
+      utterance.voice = voice;
+      utterance.lang = voice.lang || "en-IN";
+    } else {
+      utterance.lang = "en-IN";
+    }
+    utterance.rate = 1.03;
+    utterance.pitch = 1.02;
+    utterance.onend = utterance.onerror = () => setSpeakingId(null);
+    setSpeakingId(messageId);
+    window.speechSynthesis.speak(utterance);
   }
 
   function toggleSpeech(message: ChatMsg) {
     if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    if (speakingId === message.id) { setSpeakingId(null); return; }
-    const utterance = new SpeechSynthesisUtterance(message.content.replace(/[*`#]/g, ""));
-    utterance.lang = "en-IN";
-    utterance.onend = utterance.onerror = () => setSpeakingId(null);
-    setSpeakingId(message.id);
-    window.speechSynthesis.speak(utterance);
+    if (speakingId === message.id) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+      return;
+    }
+    speakText(message.content, message.id);
   }
 
   if (booting) {
@@ -710,7 +896,9 @@ export default function TwiggyGeniePage() {
   const firstName = user.name.split(" ")[0];
   const itemCount = cart?.items.reduce((n, item) => n + item.quantity, 0) ?? 0;
   const usual = suggestions?.preferences?.usual_dishes?.[0];
-  const busy = sending || cartBusy;
+  const busy = sending || cartBusy || transcribing;
+  const modernVoiceOptions = rankModernVoices(voices).slice(0, 8);
+  const activeVoice = pickModernVoice(voices, selectedVoice);
   const latestAssistant = [...messages].reverse().find((m) => m.role === "assistant");
   const quickPrompts = [
     { title: "Quick & spicy", detail: "Under ₹300 · within 30 min", prompt: "Order something spicy under ₹300 that arrives in 30 minutes", Icon: Flame, tone: "orange" },
@@ -741,6 +929,7 @@ export default function TwiggyGeniePage() {
         <nav className="nav-links" aria-label="Workspace navigation">
           <button className="nav-link active" onClick={() => document.getElementById("genie-chat")?.scrollIntoView({ block: "nearest" })}><MessageCircle size={18} /> Ask Genie <span className="nav-indicator" /></button>
           <button className="nav-link" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={18} /> Explore menus <ChevronRight size={15} className="ml-auto" /></button>
+          <button className="nav-link" disabled={busy} onClick={() => setShowGroupModal(true)}><Users size={18} /> Group order <ChevronRight size={15} className="ml-auto" /></button>
           <button className="nav-link" onClick={() => setShowHistory(true)}><Truck size={18} /> My orders {activeOrders.length > 0 && <span className="nav-counter">{activeOrders.length}</span>}</button>
           <button className="nav-link lab-nav-link" onClick={() => setShowPlayground(true)} disabled={busy}><FlaskConical size={18} /> Evaluator playground <ChevronRight size={14} className="ml-auto"/></button>
         </nav>
@@ -785,6 +974,7 @@ export default function TwiggyGeniePage() {
         <div className="mobile-nav" aria-label="Mobile workspace navigation">
           <button onClick={newChat} disabled={busy}><Plus size={16}/> New chat</button>
           <button onClick={() => setShowExplorer(true)} disabled={busy}><Compass size={16}/> Explore</button>
+          <button onClick={() => setShowGroupModal(true)} disabled={busy}><Users size={16}/> Group</button>
           <button onClick={() => setShowHistory(true)}><History size={16}/> Orders</button>
           <button onClick={() => setShowMcp(true)}><Terminal size={16}/> MCP</button>
           <button onClick={() => setShowPlayground(true)} disabled={busy}><FlaskConical size={16}/> Playground</button>
@@ -796,7 +986,7 @@ export default function TwiggyGeniePage() {
         <main className="workspace-content">
           <div className="workspace-heading">
             <div><h1>Genie<span>.</span></h1><p>Your personal food ordering assistant</p></div>
-            <div className="workspace-heading-actions"><button className="secondary-button lab-launch" disabled={busy} onClick={() => setShowPlayground(true)}><FlaskConical size={17}/> Test Genie <ArrowUpRight size={14}/></button><button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={17} /> Browse restaurants <ArrowUpRight size={16} /></button></div>
+            <div className="workspace-heading-actions"><button className="secondary-button lab-launch" disabled={busy} onClick={() => setShowPlayground(true)}><FlaskConical size={17}/> Test Genie <ArrowUpRight size={14}/></button><button className="secondary-button" disabled={busy} onClick={() => setShowGroupModal(true)}><Users size={17} /> Group order <ArrowUpRight size={16} /></button><button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={17} /> Browse restaurants <ArrowUpRight size={16} /></button></div>
           </div>
           {!geminiConfigured && <div className="fallback-banner"><AlertTriangle size={17} /> Local fallback mode is active. The same commerce and safety tools are available; live Gemini reasoning is not enabled.</div>}
           <div className="workspace-grid">
@@ -863,20 +1053,86 @@ export default function TwiggyGeniePage() {
 
               <div className="composer-area">
                 <form className="composer" onSubmit={(e) => { e.preventDefault(); sendChat(input); }}>
-                  <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2000} aria-label="Message Genie" placeholder={listening ? "Listening continuously… speak naturally, pause anytime, click mic or Send when ready" : "Ask Genie anything about your next meal…"}/>
+                  <input
+                    value={input}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      finalizedTranscriptRef.current = e.target.value;
+                      pendingInterimRef.current = "";
+                    }}
+                    maxLength={2000}
+                    aria-label="Message Genie"
+                    placeholder={
+                      transcribing
+                        ? "Transcribing your voice clip with Gemini AI…"
+                        : listening
+                        ? micEngine === "ai"
+                          ? "Recording audio… click mic when done to transcribe with Gemini AI"
+                          : "Listening continuously… speak naturally, click mic or Send when ready"
+                        : "Ask Genie anything about your next meal…"
+                    }
+                  />
                   <div className="composer-actions">
+                    <button
+                      type="button"
+                      className={`text-button text-xs px-2 ${micEngine === "ai" ? "text-orange-700 font-semibold" : ""}`}
+                      onClick={() => {
+                        if (listening) stopVoiceInput();
+                        setMicEngine((e) => (e === "live" ? "ai" : "live"));
+                      }}
+                      title="Switch between Live browser dictation and AI Mic (Gemini audio transcription for Hinglish & noisy mics)"
+                    >
+                      {micEngine === "ai" ? "AI Mic" : "Live Mic"}
+                    </button>
                     <button type="button" className="text-button text-xs px-2" onClick={() => setVoiceMode((m) => m === "hinglish" ? "en" : "hinglish")} title="Voice transcript mode (always outputs Roman Hinglish/English, never Devanagari)">
                       {voiceMode === "hinglish" ? "Hinglish" : "EN"}
                     </button>
-                    <button type="button" className={`voice-button ${listening ? "listening" : ""}`} onClick={startVoiceInput} aria-label={listening ? "Stop voice input" : "Start continuous voice input"} title={listening ? "Stop listening" : "Continuous voice input"}>{listening ? <MicOff size={20}/> : <Mic size={20}/>}</button>
+                    <button
+                      type="button"
+                      className={`voice-button ${listening ? "listening" : ""}`}
+                      onClick={startVoiceInput}
+                      disabled={transcribing}
+                      aria-label={listening ? "Stop voice input" : "Start voice input"}
+                      title={
+                        transcribing
+                          ? "Transcribing audio..."
+                          : listening
+                          ? "Stop listening"
+                          : micEngine === "ai"
+                          ? "Record clip for Gemini AI Hinglish transcription"
+                          : "Continuous voice input"
+                      }
+                    >
+                      {transcribing ? <Loader2 size={18} className="animate-spin"/> : listening ? <MicOff size={20}/> : <Mic size={20}/>}
+                    </button>
                     <button type="submit" className="send-button" disabled={busy || !input.trim()} aria-label="Send message">{sending ? <Loader2 size={18} className="animate-spin"/> : <Send size={18}/>} <span>Send</span></button>
                   </div>
                 </form>
                 <div className="composer-caption">
                   <span><ShieldCheck size={13}/> Review before every order</span>
-                  <button type="button" className="text-button text-xs flex items-center gap-1" onClick={() => setAutoSpeak((v) => !v)}>
-                    {autoSpeak ? <Volume2 size={13}/> : <VolumeX size={13}/>} {autoSpeak ? "Auto-voice ON" : "Auto-voice OFF"}
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {modernVoiceOptions.length > 0 && (
+                      <select
+                        aria-label="AI voice selection"
+                        value={selectedVoice}
+                        onChange={(e) => setSelectedVoice(e.target.value)}
+                        title={activeVoice ? `Active voice: ${activeVoice.name}` : "Choose AI voice"}
+                        className="text-[11px] bg-transparent border border-slate-200 rounded-lg px-2 py-0.5 text-slate-600 max-w-[170px] truncate"
+                      >
+                        <option value="auto">
+                          Auto AI Voice{activeVoice ? ` (${activeVoice.name.replace(/Microsoft |Google |Online \(Natural\) - |Desktop /g, "")})` : ""}
+                        </option>
+                        {modernVoiceOptions.map((v) => (
+                          <option key={v.name} value={v.name}>
+                            {v.name.replace(/Microsoft |Online \(Natural\) - |Desktop /g, "")}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button type="button" className="text-button text-xs flex items-center gap-1" onClick={() => setAutoSpeak((v) => !v)}>
+                      {autoSpeak ? <Volume2 size={13}/> : <VolumeX size={13}/>} {autoSpeak ? "Auto-voice ON" : "Auto-voice OFF"}
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -968,6 +1224,7 @@ export default function TwiggyGeniePage() {
       }}/>}
       {showObservability && <ObservabilityModal token={token} onClose={() => setShowObservability(false)} />}
       {showPlayground && <EvaluatorPlayground onClose={() => setShowPlayground(false)}/>}
+      {showGroupModal && <GroupOrderModal token={token} city={user.city} preferredRestaurantId={cart?.restaurant?.restaurant_id} onClose={() => setShowGroupModal(false)} />}
     </div>
   );
 }

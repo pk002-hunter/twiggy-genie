@@ -14,6 +14,12 @@ import {
 import { estimateDeliveryEta } from "../src/lib/geo";
 import { estimateDishNutrition } from "../src/lib/nutrition";
 import { toRomanHinglish } from "../src/lib/hinglish";
+import {
+  dedupeOverlapTranscript,
+  pickBestSpeechAlternative,
+  prepareSpeechText,
+  rankModernVoices,
+} from "../src/lib/voice";
 import { checkoutGroupOrder, createGroupOrder, getGroupOrder, updateGroupItem } from "../src/server/group";
 import { toAuthenticatedUser } from "../src/server/commerce";
 import { runGenieTurn } from "../src/server/genie";
@@ -461,5 +467,24 @@ describe("Integration: Auth, Commerce API & Streamable HTTP MCP", () => {
   it("transliterates Devanagari speech transcripts into Roman Hinglish", () => {
     expect(toRomanHinglish("नमस्ते दो डोसा")).toBe("namaste do dosa");
     expect(toRomanHinglish("order spicy veg biryani")).toBe("order spicy veg biryani");
+  });
+
+  it("cleans TTS text, ranks modern neural voices, and dedupes overlapping voice segments", () => {
+    expect(prepareSpeechText("**Paneer Tikka** (D0012) • ₹343.00 · `CONF_123456`")).toBe(
+      "Paneer Tikka, 343 rupees"
+    );
+    const ranked = rankModernVoices([
+      { name: "Microsoft David - English (United States)", lang: "en-US", localService: true } as SpeechSynthesisVoice,
+      { name: "Microsoft Neerja Online (Natural) - English (India)", lang: "en-IN", localService: false } as SpeechSynthesisVoice,
+      { name: "Google UK English Female", lang: "en-GB", localService: false } as SpeechSynthesisVoice,
+    ]);
+    expect(ranked[0].name).toContain("Neerja Online (Natural)");
+    expect(dedupeOverlapTranscript("order two masala", "masala dosa under 300")).toBe("order two masala dosa under 300");
+    expect(
+      pickBestSpeechAlternative([
+        { transcript: "paneer beer yani", confidence: 0.8 },
+        { transcript: "paneer biryani", confidence: 0.72 },
+      ])
+    ).toBe("paneer biryani");
   });
 });
