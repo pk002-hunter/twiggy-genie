@@ -170,7 +170,37 @@ $env:EVAL_LIMIT="25"; $env:EVAL_CONCURRENCY="1"; npm run eval
 | Avg End-to-End Latency | **68 ms** |
 | Total LLM Tokens / Cost | `0` / `$0` (`offline-fallback`) |
 
-See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for system diagrams, confirmation-ID rationale, ask-vs-act policy, and the M6 failure case study uncovered and fixed during eval testing, and [`SECURITY.md`](./SECURITY.md) for security controls.
+See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for system diagrams, data model, trade-offs, confirmation-ID rationale, ask-vs-act policy, and the M6 failure case study uncovered and fixed during eval testing, and [`SECURITY.md`](./SECURITY.md) for security controls.
+
+---
+
+## Feature Status & Test Logins
+
+### Test Logins & Eval Tokens
+- **Web UI Demo Account:** Click **1-Click Demo Login** (creates/signs into an isolated `Aarav Mehta` Bengaluru `veg` session) or log in with **`demo@twiggy.in`** / **`twiggy123`**.
+- **Automated Eval Token (`POST /api/eval/token`):** Generates an isolated user + Bearer token for any `diet` (`veg` | `jain` | `eggetarian` | `nonveg`), `allergens`, `city`, and `budget`.
+
+### Feature Status
+| ID | Requirement | Status | Implementation |
+|---|---|---|---|
+| M1 | Auth, profile & per-user isolation | Implemented | `src/app/api/auth/*`, `src/app/api/profile`, `prisma/schema*.prisma` |
+| M2 | Commerce API, ETA & simulator | Implemented | `src/server/commerce.ts`, `src/lib/geo.ts`, `src/server/simulator.ts` |
+| M3 | Remote Streamable HTTP MCP (`/mcp`, 8 tools) | Implemented | `src/app/mcp/route.ts`, `src/server/mcp.ts` |
+| M4 | Genie multi-turn agent, ask-vs-act & confirm | Implemented | `src/server/genie.ts`, `src/lib/checkout-consent.ts` |
+| M5 | Code guardrails (diet, allergen, >₹2000, injection) | Implemented | `src/lib/guardrails.ts`, `src/server/commerce.ts` |
+| M6 | Reproducible eval script & honest metrics | Implemented | `evals/run_evals.ts`, `evals/results.json` |
+| G1 | Streaming replies & visible MCP tool trace | Implemented | `src/app/api/chat/route.ts`, `src/components/ExecutionTrace.tsx` |
+| G2 | Preference memory from past orders | Implemented | `getUserPreferenceSummary()` in `src/server/commerce.ts` |
+| G3 | Live order tracking SSE & order reviews | Implemented | `src/app/api/orders/stream/route.ts`, `src/components/OrderHistoryModal.tsx` |
+| Bonus | Continuous Romanized Hinglish voice, time/weather context, nutrition intelligence, group orders (`/group/[code]`), observability | Implemented | `src/lib/hinglish.ts`, `src/lib/context.ts`, `src/lib/nutrition.ts`, `src/app/group/[code]/page.tsx`, `src/components/ObservabilityModal.tsx` |
+
+---
+
+## AI Usage Log
+
+- **Development Assistants:** Built using AI coding assistants (Antigravity / Codex) for scaffolding Next.js App Router endpoints, Prisma schemas, Zod tool schemas, React components, Vitest tests, and documentation; all behavior, guardrails, builds, and live Vercel endpoints were verified directly via CLI/HTTP checks and automated tests.
+- **Runtime Agent Model:** Uses `@google/genai` Interactions API (`gemini-3.5-flash-lite`) with `InMemoryTransport` connected to `createTwiggyMcpServer(user)`. Switched from `gemini-helium` to `gemini-3.5-flash-lite` after empirical latency benchmarking showed `gemini-helium` timing out (>12s) on tool-calling turns while `gemini-3.5-flash-lite` completed in ~3s per hop; added automatic `429` retry backoff for the 15 RPM Free Tier and deterministic fallback when rate-limited or unconfigured.
+- **Media / Assets:** Food tile sheet (`public/images/food-sheet.webp`) is illustrative generated food photography labeled in the UI as illustrative examples.
 
 ---
 
