@@ -58,9 +58,8 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
     fs.readFileSync(path.join(dataDir, "dishes.json"), "utf-8")
   );
 
-  await prisma.$transaction(async (tx) => {
-    for (const r of restaurantsRaw) {
-      await tx.restaurant.upsert({
+  for (const r of restaurantsRaw) {
+    await prisma.restaurant.upsert({
         where: { id: r.id },
         update: {
           name: r.name,
@@ -87,16 +86,17 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
           isOpen: r.is_open,
           priceBand: r.price_band,
         },
-      });
-    }
+    });
+  }
 
-    // Batch dishes in chunks for speed
-    const chunkSize = 250;
-    for (let i = 0; i < dishesRaw.length; i += chunkSize) {
-      const chunk = dishesRaw.slice(i, i + chunkSize);
-      await Promise.all(
-        chunk.map((d) =>
-          tx.dish.upsert({
+  // Batch dishes in chunks so serverless and hosted PostgreSQL databases do not
+  // hold one long interactive transaction open.
+  const chunkSize = 250;
+  for (let i = 0; i < dishesRaw.length; i += chunkSize) {
+    const chunk = dishesRaw.slice(i, i + chunkSize);
+    await Promise.all(
+      chunk.map((d) =>
+        prisma.dish.upsert({
             where: { id: d.id },
             update: {
               restaurantId: d.restaurant_id,
@@ -121,17 +121,17 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
               prepMinutes: d.prep_minutes,
               rating: d.rating,
             },
-          })
-        )
-      );
-    }
+        })
+      )
+    );
+  }
 
-    // Seed a demo user so users can 1-click log in and explore G2 preference memory
-    const blr = getCityMeta("Bengaluru");
-    const demoEmail = "demo@twiggy.in";
-    const existingDemo = await tx.user.findUnique({ where: { email: demoEmail } });
-    if (!existingDemo) {
-      const demoUser = await tx.user.create({
+  // Seed a demo user so users can 1-click log in and explore G2 preference memory
+  const blr = getCityMeta("Bengaluru");
+  const demoEmail = "demo@twiggy.in";
+  const existingDemo = await prisma.user.findUnique({ where: { email: demoEmail } });
+  if (!existingDemo) {
+    const demoUser = await prisma.user.create({
         data: {
           email: demoEmail,
           passwordHash: hashPassword("twiggy123"),
@@ -144,19 +144,19 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
           allergens: JSON.stringify(["peanut"]),
           defaultBudget: 500,
         },
-      });
-      await tx.authToken.create({
+    });
+    await prisma.authToken.create({
         data: {
           token: generateBearerToken(),
           userId: demoUser.id,
         },
-      });
-      // Seed one past delivered order for G2 Preference Memory ("your usual...")
-      const pastDish = await tx.dish.findFirst({
+    });
+    // Seed one past delivered order for G2 Preference Memory ("your usual...")
+    const pastDish = await prisma.dish.findFirst({
         where: { restaurantId: "R001", vegType: "veg" },
-      });
-      if (pastDish) {
-        await tx.order.create({
+    });
+    if (pastDish) {
+      await prisma.order.create({
           data: {
             id: "ORD_DEMO001",
             userId: demoUser.id,
@@ -181,10 +181,9 @@ export async function seedDatabase(force = false): Promise<{ restaurants: number
               ],
             },
           },
-        });
-      }
+      });
     }
-  });
+  }
 
   return { restaurants: restaurantsRaw.length, dishes: dishesRaw.length };
 }
