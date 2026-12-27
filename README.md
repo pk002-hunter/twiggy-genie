@@ -11,6 +11,25 @@
 
 ---
 
+## Screenshots
+
+| Genie Streaming Chat, Approval Gate & Live Cart | Explore Menus with Food Visuals & Nutrition |
+| :---: | :---: |
+| ![Genie Chat and Live Cart](./docs/screenshots/02-genie-chat-cart.png) | ![Menu Explorer with Nutrition](./docs/screenshots/03-menu-explorer.png) |
+
+| Group Ordering Workspace (`/group/[code]`) | MCP & Guardrail Observability |
+| :---: | :---: |
+| ![Group Ordering Workspace](./docs/screenshots/05-group-order.png) | ![MCP Observability Telemetry](./docs/screenshots/04-observability.png) |
+
+<details>
+<summary>Auth & 1-Click Demo Workspace Screen</summary>
+
+![Login and Demo Workspace](./docs/screenshots/01-login.png)
+
+</details>
+
+---
+
 ## Key Features
 
 ### Core Requirements (M1 – M6)
