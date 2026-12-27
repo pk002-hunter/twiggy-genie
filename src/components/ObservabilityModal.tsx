@@ -36,6 +36,14 @@ export function ObservabilityModal({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
     const controller = new AbortController();
     setError("");
     setData(null);
@@ -47,7 +55,12 @@ export function ObservabilityModal({
   }, [token, attempt]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div role="dialog" aria-modal="true" aria-labelledby="telemetry-title" className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-6 max-h-[92dvh] overflow-y-auto shadow-2xl border border-slate-200 space-y-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

@@ -356,49 +356,69 @@ export default function GroupOrderPage() {
               <Utensils className="w-4 h-4 text-orange-600" /> {group.restaurant.name} Menu
             </h2>
             <div className="grid sm:grid-cols-2 gap-2.5 max-h-[540px] overflow-y-auto pr-1">
-              {group.menu.map((d) => (
-                <div
-                  key={d.dish_id}
-                  className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          d.veg_type === "veg"
-                            ? "bg-emerald-500"
-                            : d.veg_type === "egg"
-                              ? "bg-amber-500"
-                              : "bg-red-500"
-                        }`}
-                      />
-                      <span className="font-semibold text-xs text-slate-900 truncate">
-                        {d.name}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2">
-                      <span className="font-bold text-slate-800">₹{d.price}</span>
-                      <span>{d.nutrition.calories} kcal</span>
-                      <span>{d.nutrition.protein_g}g P</span>
-                      <span className="flex items-center gap-0.5">
-                        <Flame className="w-3 h-3 text-orange-500" /> {d.spice_level}
-                      </span>
-                    </div>
-                    {d.allergens.length > 0 && (
-                      <div className="text-[10px] text-amber-700 mt-0.5">
-                        Contains: {d.allergens.join(", ")}
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    disabled={submitting || group.status !== "OPEN"}
-                    onClick={() => handleDishAction(d.dish_id, "add")}
-                    className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1 shrink-0"
+              {group.menu.map((d) => {
+                const dietBlocked =
+                  (diet === "jain" && (d.veg_type !== "veg" || !d.jain_friendly)) ||
+                  (diet === "veg" && d.veg_type !== "veg") ||
+                  (diet === "eggetarian" && d.veg_type === "nonveg");
+                const matchingAllergen = allergens.find((a) => d.allergens.includes(a));
+                const blockedReason = dietBlocked
+                  ? `Blocked (${diet} diet)`
+                  : matchingAllergen
+                    ? `Blocked (${matchingAllergen})`
+                    : null;
+
+                return (
+                  <div
+                    key={d.dish_id}
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                      blockedReason ? "border-slate-200 bg-slate-50/70 opacity-75" : "border-slate-200"
+                    }`}
                   >
-                    <Plus className="w-3.5 h-3.5" /> Add
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            d.veg_type === "veg"
+                              ? "bg-emerald-500"
+                              : d.veg_type === "egg"
+                                ? "bg-amber-500"
+                                : "bg-red-500"
+                          }`}
+                        />
+                        <span className="font-semibold text-xs text-slate-900 truncate">
+                          {d.name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2">
+                        <span className="font-bold text-slate-800">₹{d.price}</span>
+                        <span>{d.nutrition.calories} kcal</span>
+                        <span>{d.nutrition.protein_g}g P</span>
+                        <span className="flex items-center gap-0.5">
+                          <Flame className="w-3 h-3 text-orange-500" /> {d.spice_level}
+                        </span>
+                      </div>
+                      {d.allergens.length > 0 && (
+                        <div className="text-[10px] text-amber-700 mt-0.5">
+                          Contains: {d.allergens.join(", ")}
+                        </div>
+                      )}
+                      {blockedReason && (
+                        <div className="text-[10px] font-semibold text-red-600 mt-0.5">
+                          {blockedReason}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      disabled={submitting || group.status !== "OPEN" || Boolean(blockedReason)}
+                      onClick={() => handleDishAction(d.dish_id, "add")}
+                      className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> {blockedReason ? "Blocked" : "Add"}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
