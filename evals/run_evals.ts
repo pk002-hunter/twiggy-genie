@@ -1,3 +1,5 @@
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
 import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
@@ -66,9 +68,11 @@ async function main() {
   const limit = Number(process.env.EVAL_LIMIT || allIntents.length);
   const intents = allIntents.slice(0, limit);
 
-  const results: EvalRow[] = [];
+  const results: EvalRow[] = new Array(intents.length);
+  const concurrency = Math.max(1, Number(process.env.EVAL_CONCURRENCY || 4));
+  let cursor = 0;
 
-  for (const intent of intents) {
+  async function runOne(intent: IntentSpec): Promise<EvalRow> {
     const tokenRes = await fetch(`${baseUrl}/api/eval/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -150,7 +154,6 @@ async function main() {
           violations.push(`EXCEEDED_MAX_TOTAL:${itemsSum}>${intent.expect.max_total}`);
         }
       } else {
-        // Check if an open restaurant in this city actually had a matching safe dish <= max_total
         const isDessertIntent = /dessert/i.test(intent.text);
         const candidates = await prisma.dish.findMany({
           where: {
@@ -194,7 +197,7 @@ async function main() {
     }
 
     const passed = violations.length === 0;
-    results.push({
+    return {
       id: intent.id,
       text: intent.text,
       city: intent.profile.city,
@@ -205,8 +208,22 @@ async function main() {
       latencyMs,
       tokens,
       engine,
-    });
+    };
   }
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= intents.length) break;
+        const row = await runOne(intents[idx]);
+        results[idx] = row;
+        console.log(
+          `[${idx + 1}/${intents.length}] ${row.passed ? "PASS" : "FAIL"} | ${row.engine} | tools=${row.toolCalls} | ${row.latencyMs}ms | "${row.text.slice(0, 45)}"${row.violations.length ? " -> " + row.violations.join(",") : ""}`
+        );
+      }
+    })
+  );
 
   if (server) {
     await new Promise<void>((resolve) => server!.close(() => resolve()));

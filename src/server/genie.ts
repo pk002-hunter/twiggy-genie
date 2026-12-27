@@ -1,3 +1,5 @@
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
 import { GoogleGenAI } from "@google/genai";
 import { AuthenticatedUser, getUserPreferenceSummary, viewCart } from "./commerce";
 import { getContextualSuggestions } from "../lib/context";
@@ -63,6 +65,7 @@ STRICT ORDERING & SAFETY RULES:
 3. ASK vs ACT POLICY:
    - If the request is truly ambiguous with no actionable cuisine/dish/constraint (e.g., "something nice") OR a cart edit on an empty cart (e.g., "make it two" with nothing in cart), ASK ONE concise clarifying question before adding anything.
    - Otherwise, ACT using your MCP tools (search_restaurants, get_menu, add_to_cart, view_cart).
+   - Efficiency tip: search_restaurants already returns top_matching_dishes with dish_id, price, spice_level, and eta_minutes; pick directly from top_matching_dishes to call add_to_cart and preview_order without redundant calls.
 4. MANDATORY PREVIEW & CONFIRMATION BEFORE ORDERING:
    - ALWAYS call preview_order and show the full summary (restaurant, items, prices, delivery fee, total, ETA, delivery address, and confirmation_id) and WAIT for the user's explicit confirmation ("yes", "confirm", "haan") before calling place_order.
    - NEVER call place_order in the same turn you add items!
@@ -102,7 +105,7 @@ export async function runGenieTurn(params: {
   const context = getContextualSuggestions(params.user.city);
 
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  const model = process.env.GEMINI_MODEL || "gemini-helium";
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
   if (!apiKey || !apiKey.trim()) {
     const result = await withMcpClient(params.bearerToken, (client) =>
@@ -160,14 +163,44 @@ export async function runGenieTurn(params: {
     const maxHops = 8;
 
     for (let hop = 0; hop < maxHops; hop++) {
-      const stream = await ai.interactions.create({
-        model,
-        input: nextInput as never,
-        system_instruction: systemInstruction,
-        tools: geminiTools as never,
-        ...(lastInteractionId ? { previous_interaction_id: lastInteractionId } : {}),
-        stream: true,
-      });
+      type StreamChunk = {
+        event_type?: string;
+        index: number;
+        interaction?: { id?: string; usage?: unknown; steps?: unknown[] };
+        step?: unknown;
+        delta?: unknown;
+      };
+      let stream: AsyncIterable<StreamChunk> | undefined;
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          const resp = await ai.interactions.create({
+            model,
+            input: nextInput as never,
+            system_instruction: systemInstruction,
+            tools: geminiTools as never,
+            ...(lastInteractionId ? { previous_interaction_id: lastInteractionId } : {}),
+            stream: true,
+          });
+          stream = resp as unknown as AsyncIterable<StreamChunk>;
+          break;
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = (err as { status?: number })?.status;
+          const isRateLimit = status === 429 || /rate limit|too_many_requests|429/i.test(msg);
+          if (isRateLimit && attempt < 3) {
+            const match = msg.match(/retry in\s*(\d+)s/i);
+            const waitMs = match ? (Number(match[1]) + 2) * 1000 : (attempt + 1) * 15000;
+            await new Promise((r) => setTimeout(r, Math.min(waitMs, 65000)));
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!stream) {
+        throw new Error("Failed to create Gemini interaction after retries.");
+      }
 
       const pendingCalls = new Map<
         number,

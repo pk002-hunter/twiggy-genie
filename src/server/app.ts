@@ -21,7 +21,7 @@ export function createExpressApp() {
       ok: true,
       service: "twiggy-genie",
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
-      model: process.env.GEMINI_MODEL || "gemini-helium",
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
       timestamp: new Date().toISOString(),
     });
   });
