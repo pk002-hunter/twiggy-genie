@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { X, Save } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { X, Save, ShieldCheck } from "lucide-react";
 import { UserProfile } from "./AuthScreen";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
@@ -31,6 +31,12 @@ export function ProfileModal({
   const [allergens, setAllergens] = useState<string[]>(user.allergens);
   const [defaultBudget, setDefaultBudget] = useState(user.defaultBudget);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => { if (e.key === "Escape" && !saving) onClose(); };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [onClose, saving]);
 
   const toggleAllergen = (a: string) => {
     setAllergens((prev) =>
@@ -41,6 +47,7 @@ export function ProfileModal({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
+    setError("");
     try {
       const res = await fetch("/api/profile", {
         method: "PUT",
@@ -61,28 +68,35 @@ export function ProfileModal({
       if (res.ok && data.user) {
         onUpdated(data.user);
         onClose();
+      } else {
+        setError(data.message || "Could not save your preferences. Check the fields.");
       }
+    } catch {
+      setError("Could not connect to the server. Please try again.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200">
+    <div className="fixed inset-0 z-50 modal-overlay backdrop-blur-sm flex items-center justify-center p-4">
+      <div role="dialog" aria-modal="true" aria-label="Your preferences" className="app-modal bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-bold text-slate-900">Your Profile & Guardrails</h2>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+          <div><h2 className="text-xl font-bold text-slate-900">Your preferences</h2><p className="text-xs text-slate-500 mt-1 flex items-center gap-1"><ShieldCheck size={14} className="text-emerald-700"/> Server-enforced diet and allergen checks</p></div>
+          <button aria-label="Close preferences" disabled={saving} onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSave} className="space-y-4">
+          {error && <div className="notice" role="alert">{error}</div>}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">Name</label>
               <input
                 value={name}
+                required
+                aria-label="Name"
                 onChange={(e) => setName(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
               />
@@ -91,6 +105,7 @@ export function ProfileModal({
               <label className="block text-xs font-semibold text-slate-600 mb-1">City</label>
               <select
                 value={city}
+                aria-label="City"
                 onChange={(e) => setCity(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
               >
@@ -110,6 +125,8 @@ export function ProfileModal({
               </label>
               <input
                 value={address}
+                required
+                aria-label="Delivery address"
                 onChange={(e) => setAddress(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
               />
@@ -120,6 +137,10 @@ export function ProfileModal({
               </label>
               <input
                 type="number"
+                required
+                min={50}
+                max={10000}
+                aria-label="Default budget in rupees"
                 value={defaultBudget}
                 onChange={(e) => setDefaultBudget(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
@@ -134,6 +155,7 @@ export function ProfileModal({
                 <button
                   type="button"
                   key={d.id}
+                  aria-pressed={diet === d.id}
                   onClick={() => setDiet(d.id)}
                   className={`py-2 px-2 rounded-xl text-xs font-semibold border transition ${
                     diet === d.id
@@ -156,6 +178,7 @@ export function ProfileModal({
                 <button
                   type="button"
                   key={a}
+                  aria-pressed={allergens.includes(a)}
                   onClick={() => toggleAllergen(a)}
                   className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
                     allergens.includes(a)
@@ -172,6 +195,7 @@ export function ProfileModal({
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={saving}
               onClick={onClose}
               className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50"
             >
@@ -180,7 +204,7 @@ export function ProfileModal({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold flex items-center gap-1.5"
+              className="primary-button"
             >
               <Save className="w-4 h-4" />
               {saving ? "Saving..." : "Save Profile"}

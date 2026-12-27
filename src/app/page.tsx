@@ -24,11 +24,25 @@ import {
   RotateCcw,
   XCircle,
   Truck,
+  ArrowUpRight,
+  ArrowRight,
+  MapPin,
+  Leaf,
+  Wallet,
+  Volume2,
+  VolumeX,
+  MessageCircle,
+  Utensils,
+  Flame,
+  History,
+  Loader2,
+  Settings,
 } from "lucide-react";
 import { AuthScreen, UserProfile } from "@/components/AuthScreen";
 import { ProfileModal } from "@/components/ProfileModal";
 import { McpModal } from "@/components/McpModal";
 import { ExplorerModal } from "@/components/ExplorerModal";
+import { OrderHistoryModal } from "@/components/OrderHistoryModal";
 
 interface ToolTraceItem {
   id: string;
@@ -68,6 +82,14 @@ interface CartState {
     unit_price: number;
     quantity: number;
     line_total: number;
+    nutrition?: {
+      calories: number;
+      protein_g: number;
+      carbs_g: number;
+      fat_g: number;
+      health_score: number;
+      tags: string[];
+    };
   }>;
   subtotal: number;
   delivery_fee: number;
@@ -76,6 +98,16 @@ interface CartState {
   requires_high_value_confirm: boolean;
   within_budget: boolean;
   user_budget: number;
+  nutrition_totals?: {
+    calories: number;
+    protein_g: number;
+    carbs_g: number;
+    fat_g: number;
+    fiber_g: number;
+    sugar_g: number;
+    sodium_mg: number;
+    avg_health_score: number;
+  };
 }
 
 interface OrderState {
@@ -104,6 +136,15 @@ interface SuggestionData {
 }
 
 const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+const ORDER_LABELS = ["Order placed", "Accepted", "Preparing your food", "Out for delivery", "Delivered"];
+const DIET_LABELS: Record<UserProfile["diet"], string> = { veg: "Vegetarian", jain: "Jain", eggetarian: "Eggetarian", nonveg: "Non-vegetarian" };
+const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
+const statusLabel = (status: string) => ORDER_LABELS[ORDER_STEPS.indexOf(status)] ?? status.toLowerCase().replace(/_/g, " ");
+const TOOL_LABELS: Record<string, string> = {
+  search_restaurants: "Search restaurants", get_menu: "Read menu", add_to_cart: "Update cart",
+  view_cart: "Review cart", preview_order: "Validate order preview", place_order: "Place order",
+  track_order: "Track order", cancel_order: "Cancel order",
+};
 
 function renderFormattedText(text: string) {
   const lines = text.split("\n");
@@ -154,12 +195,25 @@ export default function TwiggyGeniePage() {
   const [showProfile, setShowProfile] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
   const [showExplorer, setShowExplorer] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [expandedTrace, setExpandedTrace] = useState<Record<string, boolean>>({});
   const [listening, setListening] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<"en-IN" | "hi-IN">("en-IN");
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const keepListeningRef = useRef(false);
+  const finalizedTranscriptRef = useRef("");
+  const [orderStream, setOrderStream] = useState(false);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartNotice, setCartNotice] = useState("");
   const [cartConfirmPreview, setCartConfirmPreview] = useState<{
     confirmation_id: string;
     total: number;
     requires_high_value_confirm: boolean;
+    expires_at: string;
+    delivery_address: string;
   } | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -210,15 +264,17 @@ export default function TwiggyGeniePage() {
 
   useEffect(() => {
     if (!token) return;
-    refreshWorkspaceData(token);
+    refreshWorkspaceData(token).catch(() => setCartNotice("Could not load your workspace. Please refresh."));
 
     // G3 Live Order Tracking SSE
     const es = new EventSource(`/api/orders/stream?token=${encodeURIComponent(token)}`);
+    es.onopen = () => setOrderStream(true);
+    es.onerror = () => setOrderStream(false);
     es.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);
         if (data.type === "order_status") {
-          refreshWorkspaceData(token);
+          refreshWorkspaceData(token).catch(() => {});
           setMessages((prev) => [
             ...prev,
             {
@@ -232,7 +288,7 @@ export default function TwiggyGeniePage() {
         // ignore parse errors
       }
     };
-    return () => es.close();
+    return () => { es.close(); setOrderStream(false); };
   }, [token]);
 
   function handleAuthenticated(newToken: string, newUser: UserProfile) {
@@ -244,6 +300,7 @@ export default function TwiggyGeniePage() {
   }
 
   function handleLogout() {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     localStorage.removeItem("twiggy_token");
     setToken(null);
     setUser(null);
@@ -251,20 +308,29 @@ export default function TwiggyGeniePage() {
     setOrders([]);
     setMessages([]);
     setSessionId(undefined);
+    setSuggestions(null);
+    setCartConfirmPreview(null);
+    setCartNotice("");
   }
 
   async function sendChat(text: string) {
     const trimmed = text.trim();
-    if (!trimmed || !token || sending) return;
+    if (!trimmed || !token || sending || cartBusy) return;
 
+    if (keepListeningRef.current) {
+      keepListeningRef.current = false;
+      recognitionRef.current?.stop();
+      setListening(false);
+    }
     setInput("");
     setSending(true);
     setCartConfirmPreview(null);
+    setCartNotice("");
 
     const userMsgId = `u_${Date.now()}`;
     const botMsgId = `a_${Date.now() + 1}`;
     setMessages((prev) => [
-      ...prev,
+      ...prev.map((m) => ({ ...m, hasPendingConfirmation: false })),
       { id: userMsgId, role: "user", content: trimmed },
       { id: botMsgId, role: "assistant", content: "", toolTrace: [] },
     ]);
@@ -279,6 +345,10 @@ export default function TwiggyGeniePage() {
         body: JSON.stringify({ sessionId, message: trimmed, stream: true }),
       });
 
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.message || `Request failed (${res.status})`);
+      }
       if (!res.body) throw new Error("No response stream");
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -362,7 +432,15 @@ export default function TwiggyGeniePage() {
                   : m
               )
             );
-            refreshWorkspaceData(token);
+            if (autoSpeak && payload.reply && "speechSynthesis" in window) {
+              window.speechSynthesis.cancel();
+              const utt = new SpeechSynthesisUtterance(String(payload.reply).replace(/[*`#]/g, ""));
+              utt.lang = voiceLang;
+              utt.onend = utt.onerror = () => setSpeakingId(null);
+              setSpeakingId(botMsgId);
+              window.speechSynthesis.speak(utt);
+            }
+            refreshWorkspaceData(token).catch(() => {});
           } else if (eventType === "error") {
             setMessages((prev) =>
               prev.map((m) =>
@@ -388,7 +466,10 @@ export default function TwiggyGeniePage() {
   }
 
   async function updateCartQty(dishId: string, quantity: number) {
-    if (!token) return;
+    if (!token || sending || cartBusy) return;
+    setCartBusy(true);
+    setCartNotice("");
+    try {
     const res = await fetch("/api/cart/items", {
       method: "POST",
       headers: {
@@ -404,11 +485,20 @@ export default function TwiggyGeniePage() {
     if (res.ok) {
       setCart(await res.json());
       setCartConfirmPreview(null);
+      setMessages((prev) => prev.map((m) => ({ ...m, hasPendingConfirmation: false })));
+    } else {
+      const data = await res.json();
+      setCartNotice(data.message || "Unable to update cart.");
     }
+    } catch { setCartNotice("Could not update cart. Try again."); }
+    finally { setCartBusy(false); }
   }
 
   async function handleManualPreview() {
-    if (!token) return;
+    if (!token || sending || cartBusy) return;
+    setCartBusy(true);
+    setCartNotice("");
+    try {
     const res = await fetch("/api/orders/preview", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
@@ -419,12 +509,27 @@ export default function TwiggyGeniePage() {
         confirmation_id: data.confirmation_id,
         total: data.total,
         requires_high_value_confirm: data.requires_high_value_confirm,
+        expires_at: data.expires_at,
+        delivery_address: data.delivery_address,
       });
+      setMessages((prev) => prev.map((m) => ({ ...m, hasPendingConfirmation: false })));
+    } else {
+      setCartNotice(data.message || "Unable to preview order.");
     }
+    } catch { setCartNotice("Could not preview order. Try again."); }
+    finally { setCartBusy(false); }
   }
 
   async function handleManualPlace() {
-    if (!token || !cartConfirmPreview) return;
+    if (!token || !cartConfirmPreview || sending || cartBusy) return;
+    if (Date.parse(cartConfirmPreview.expires_at) <= Date.now()) {
+      setCartNotice("This preview expired. Generate a new one before placing your order.");
+      setCartConfirmPreview(null);
+      return;
+    }
+    setCartBusy(true);
+    setCartNotice("");
+    try {
     const res = await fetch("/api/orders", {
       method: "POST",
       headers: {
@@ -438,44 +543,122 @@ export default function TwiggyGeniePage() {
     });
     if (res.ok) {
       setCartConfirmPreview(null);
-      refreshWorkspaceData(token);
+      await refreshWorkspaceData(token);
+      setMessages((prev) => prev.map((m) => ({ ...m, hasPendingConfirmation: false })));
+    } else {
+      const data = await res.json();
+      setCartNotice(data.message || "Could not place order.");
+      setCartConfirmPreview(null);
     }
+    } catch { setCartNotice("Could not verify checkout. Refresh your orders before retrying."); }
+    finally { setCartBusy(false); }
   }
 
   async function handleCancelOrder(orderId: string) {
-    if (!token) return;
-    await fetch(`/api/orders/${orderId}/cancel`, {
+    if (!token || cartBusy || sending) return;
+    setCartBusy(true);
+    setCartNotice("");
+    try {
+    const res = await fetch(`/api/orders/${orderId}/cancel`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
-    refreshWorkspaceData(token);
+    if (!res.ok) {
+      const data = await res.json();
+      setCartNotice(data.message || "Unable to cancel order.");
+    }
+    await refreshWorkspaceData(token);
+    } catch { setCartNotice("Could not cancel order. Try again."); }
+    finally { setCartBusy(false); }
+  }
+
+  function stopVoiceInput() {
+    keepListeningRef.current = false;
+    recognitionRef.current?.stop();
+    setListening(false);
   }
 
   function startVoiceInput() {
+    if (listening) {
+      stopVoiceInput();
+      return;
+    }
+
     const SpeechRec =
       (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
         .SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
-    if (!SpeechRec) return;
+    if (!SpeechRec) { setCartNotice("Voice input is not supported in this browser."); return; }
+
+    type SpeechResultEvent = {
+      resultIndex: number;
+      results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+    };
 
     const rec = new SpeechRec() as {
       lang: string;
+      continuous: boolean;
       interimResults: boolean;
-      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onresult: (e: SpeechResultEvent) => void;
+      onerror: (e: { error?: string }) => void;
       onend: () => void;
       start: () => void;
+      stop: () => void;
     };
-    rec.lang = "en-IN";
-    rec.interimResults = false;
+    rec.lang = voiceLang;
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    finalizedTranscriptRef.current = input.trim();
+    keepListeningRef.current = true;
+    recognitionRef.current = rec;
     setListening(true);
+
     rec.onresult = (e) => {
-      const transcript = e.results[0]?.[0]?.transcript;
-      if (transcript) {
-        setInput(transcript);
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const segment = e.results[i][0]?.transcript?.trim() ?? "";
+        if (!segment) continue;
+        if (e.results[i].isFinal) {
+          finalizedTranscriptRef.current = [finalizedTranscriptRef.current, segment]
+            .filter(Boolean)
+            .join(" ");
+        } else {
+          interim = [interim, segment].filter(Boolean).join(" ");
+        }
+      }
+      setInput([finalizedTranscriptRef.current, interim].filter(Boolean).join(" "));
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        keepListeningRef.current = false;
+        setListening(false);
+        setCartNotice("Microphone permission denied.");
       }
     };
-    rec.onend = () => setListening(false);
-    rec.start();
+    rec.onend = () => {
+      if (keepListeningRef.current) {
+        try {
+          rec.start();
+          return;
+        } catch {
+          // fall through to stop
+        }
+      }
+      setListening(false);
+    };
+    try { rec.start(); } catch { keepListeningRef.current = false; setListening(false); }
+  }
+
+  function toggleSpeech(message: ChatMsg) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    if (speakingId === message.id) { setSpeakingId(null); return; }
+    const utterance = new SpeechSynthesisUtterance(message.content.replace(/[*`#]/g, ""));
+    utterance.lang = "en-IN";
+    utterance.onend = utterance.onerror = () => setSpeakingId(null);
+    setSpeakingId(message.id);
+    window.speechSynthesis.speak(utterance);
   }
 
   if (booting) {
@@ -491,517 +674,284 @@ export default function TwiggyGeniePage() {
   }
 
   const activeOrders = orders.filter((o) => !["DELIVERED", "CANCELLED"].includes(o.status));
-  const recentOrder = orders[0];
-
+  const recentOrder = orders.find((o) => o.order_id === selectedOrderId) ?? activeOrders[0] ?? orders[0];
+  const firstName = user.name.split(" ")[0];
+  const itemCount = cart?.items.reduce((n, item) => n + item.quantity, 0) ?? 0;
+  const usual = suggestions?.preferences?.usual_dishes?.[0];
+  const busy = sending || cartBusy;
+  const latestAssistant = [...messages].reverse().find((m) => m.role === "assistant");
   const quickPrompts = [
-    "Order something spicy under ₹300 that arrives in 30 minutes",
-    "Kuch chatpata aur light dinner bhejo under ₹250",
-    ...(suggestions?.preferences?.usual_dishes?.[0]
-      ? [
-          `Order my usual ${suggestions.preferences.usual_dishes[0].name} from ${suggestions.preferences.usual_dishes[0].restaurantName}`,
-        ]
-      : []),
-    ...(suggestions?.context.prompts.slice(0, 1) ?? []),
-    "Order 10 paneer biryanis for the office",
+    { title: "Quick & spicy", detail: "Under ₹300 · within 30 min", prompt: "Order something spicy under ₹300 that arrives in 30 minutes", Icon: Flame, tone: "orange" },
+    { title: "Something light", detail: "Chatpata dinner · under ₹250", prompt: "Kuch chatpata aur light dinner bhejo under ₹250", Icon: Leaf, tone: "green" },
+    usual ? { title: "My usual order", detail: usual.name, prompt: `Order my usual ${usual.name} from ${usual.restaurantName}`, Icon: History, tone: "blue" }
+      : { title: "Find local favourites", detail: "Highly rated options nearby", prompt: "Show me highly rated restaurants that fit my diet and budget", Icon: Compass, tone: "blue" },
+    { title: "High-protein meal", detail: "20g+ protein · light calories", prompt: "Suggest a high-protein meal under ₹350 and under 450 calories", Icon: Leaf, tone: "blue" },
+    { title: "Group-sized meal", detail: "10 paneer biryanis for the office", prompt: "Order 10 paneer biryanis for the office", Icon: Utensils, tone: "gold" },
   ];
 
+  function newChat() {
+    if (busy) return;
+    setSessionId(undefined);
+    setMessages([]);
+    setInput("");
+    setCartConfirmPreview(null);
+    setExpandedTrace({});
+  }
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 lg:px-6 py-3">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center text-white font-black shadow-sm">
-              T
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-slate-900 tracking-tight">Twiggy Genie</span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3" /> MCP Guardrails Active
-                </span>
-              </div>
-              {suggestions && (
-                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                  <CloudRain className="w-3 h-3 text-sky-500" />
-                  <span>
-                    {suggestions.context.city} • {suggestions.context.weatherSummary} •{" "}
-                    {suggestions.context.label}
-                  </span>
-                </div>
-              )}
-            </div>
+    <div className="workspace">
+      <aside className="workspace-nav">
+        <div className="brand-lockup">
+          <div className="brand-mark"><Utensils size={21} strokeWidth={2.4} /></div>
+          <div><div className="brand-name">twiggy<span>.</span></div><div className="brand-caption">GENIE</div></div>
+        </div>
+        <button className="nav-new" onClick={newChat} disabled={busy}><Plus size={18} /> New conversation</button>
+        <div className="nav-label">Workspace</div>
+        <nav className="nav-links" aria-label="Workspace navigation">
+          <button className="nav-link active" onClick={() => document.getElementById("genie-chat")?.scrollIntoView({ block: "nearest" })}><MessageCircle size={18} /> Ask Genie <span className="nav-indicator" /></button>
+          <button className="nav-link" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={18} /> Explore menus <ChevronRight size={15} className="ml-auto" /></button>
+          <button className="nav-link" onClick={() => setShowHistory(true)}><Truck size={18} /> My orders {activeOrders.length > 0 && <span className="nav-counter">{activeOrders.length}</span>}</button>
+        </nav>
+        <div className="nav-label nav-label-second">Account & tools</div>
+        <nav className="nav-links" aria-label="Account and tools">
+          <button className="nav-link" disabled={busy} onClick={() => setShowProfile(true)}><Settings size={18} /> Preferences</button>
+          <button className="nav-link" onClick={() => setShowMcp(true)}><Terminal size={18} /> MCP Connect <ArrowUpRight size={14} className="ml-auto" /></button>
+        </nav>
+        <div className="nav-bottom">
+          <div className="nav-safety">
+            <ShieldCheck size={22} />
+            <div><strong>Safety by design</strong><p>Diet, allergens and explicit checkout confirmation are enforced by the server.</p></div>
           </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              onClick={() => setShowExplorer(true)}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5"
-            >
-              <Compass className="w-3.5 h-3.5 text-orange-600" /> Explore Menu
+          <div className="nav-account">
+            <button className="account-profile" disabled={busy} onClick={() => setShowProfile(true)}>
+              <span className="avatar">{firstName.slice(0, 1).toUpperCase()}</span>
+              <span className="min-w-0"><strong>{user.name}</strong><small>{user.city}</small></span>
             </button>
-            <button
-              onClick={() => setShowMcp(true)}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5"
-            >
-              <Terminal className="w-3.5 h-3.5 text-indigo-600" /> MCP Connect
-            </button>
-            <button
-              onClick={() => setShowProfile(true)}
-              className="px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-semibold text-orange-800 flex items-center gap-1.5"
-            >
-              <UserIcon className="w-3.5 h-3.5" />
-              <span className="uppercase">{user.diet}</span>
-              {user.allergens.length > 0 && (
-                <span className="text-red-600">• No {user.allergens.join(", ")}</span>
-              )}
-              <span>• ₹{user.defaultBudget}</span>
-            </button>
-            <button
-              onClick={() => {
-                setSessionId(undefined);
-                setMessages([]);
-              }}
-              title="New Chat"
-              className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleLogout}
-              title="Log Out"
-              className="p-2 rounded-xl border border-slate-200 hover:bg-red-50 hover:text-red-600 text-slate-600"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            <button className="icon-button" onClick={handleLogout} disabled={busy} aria-label="Log out" title="Log out"><LogOut size={17} /></button>
           </div>
         </div>
-      </header>
+      </aside>
 
-      {!geminiConfigured && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-center text-xs text-amber-800">
-          Running in <strong>Local Fallback Mode</strong> (same MCP tools & guardrails). Add{" "}
-          <code>GEMINI_API_KEY</code> to <code>.env</code> and restart for live Gemini LLM reasoning.
-        </div>
-      )}
-
-      {/* Main Layout */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 lg:p-6 grid lg:grid-cols-12 gap-6 min-h-0">
-        {/* Left/Center: Genie Streaming Chat */}
-        <section className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col h-[calc(100vh-130px)] overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-orange-600" />
-              <span className="text-sm font-bold text-slate-900">Genie Ordering Assistant</span>
-            </div>
-            <span className="text-[11px] text-slate-500">
-              Delivering to: <strong>{user.address}</strong>
-            </span>
+      <div className="workspace-main">
+        <header className="workspace-header">
+          <div className="header-context">
+            <div className="mobile-brand"><span className="brand-mark"><Utensils size={16}/></span><strong>twiggy.</strong></div>
+            <button className="location-button" onClick={() => setShowProfile(true)} disabled={busy}>
+              <MapPin size={19} className="location-pin" />
+              <span><small>Delivering to</small><strong>{user.city} <ChevronDown size={13} /></strong></span>
+            </button>
+            <div className="header-address" title={user.address}>{user.address}</div>
           </div>
+          <div className="header-actions">
+            <div className={`connection-status ${geminiConfigured ? "connected" : "fallback"}`} title={geminiConfigured ? "Gemini is configured; Genie uses the MCP server for commerce." : "Local deterministic fallback is enabled."}>
+              <span className="connection-dot" /> {geminiConfigured ? "Gemini enabled" : "Local fallback"}
+            </div>
+            <button className="header-profile" onClick={() => setShowProfile(true)} disabled={busy} title="Edit preferences"><span className="avatar small">{firstName.slice(0, 1).toUpperCase()}</span><span className="header-profile-name">{firstName}</span><ChevronDown size={14}/></button>
+          </div>
+        </header>
+        <div className="mobile-nav" aria-label="Mobile workspace navigation">
+          <button onClick={newChat} disabled={busy}><Plus size={16}/> New chat</button>
+          <button onClick={() => setShowExplorer(true)} disabled={busy}><Compass size={16}/> Explore</button>
+          <button onClick={() => setShowHistory(true)}><History size={16}/> Orders</button>
+          <button onClick={() => setShowMcp(true)}><Terminal size={16}/> MCP</button>
+          <button onClick={() => document.getElementById("live-cart")?.scrollIntoView({ behavior: "smooth" })}><ShoppingBag size={16}/> Cart ({itemCount})</button>
+          <button onClick={handleLogout} disabled={busy} aria-label="Log out"><LogOut size={16}/></button>
+        </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {messages.length === 0 && (
-              <div className="max-w-xl mx-auto py-8 text-center space-y-4">
-                <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mx-auto">
-                  <Sparkles className="w-6 h-6" />
-                </div>
-                <h2 className="text-xl font-bold text-slate-900">
-                  Namaste {user.name.split(" ")[0]}! Kya khane ka mann hai?
-                </h2>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Ask in English or Hinglish. Genie searches {user.city}&apos;s menus over MCP,
-                  blocks allergens ({user.allergens.join(", ") || "none"}), respects your{" "}
-                  <strong>{user.diet}</strong> diet, and always previews before ordering.
-                </p>
-                <div className="flex flex-wrap gap-2 justify-center pt-2">
-                  {quickPrompts.map((p, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => sendChat(p)}
-                      className="text-left text-xs px-3 py-2 rounded-xl border border-slate-200 hover:border-orange-400 hover:bg-orange-50/60 text-slate-700 transition"
-                    >
-                      {p}
-                    </button>
-                  ))}
-                </div>
+        <main className="workspace-content">
+          <div className="workspace-heading">
+            <div><h1>Genie<span>.</span></h1><p>Your personal food ordering assistant</p></div>
+            <button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}><Compass size={17} /> Browse restaurants <ArrowUpRight size={16} /></button>
+          </div>
+          {!geminiConfigured && <div className="fallback-banner"><AlertTriangle size={17} /> Local fallback mode is active. The same commerce and safety tools are available; live Gemini reasoning is not enabled.</div>}
+          <div className="workspace-grid">
+            <section id="genie-chat" className="chat-panel">
+              <div className="panel-heading chat-heading">
+                <div className="heading-with-icon"><span className="genie-avatar"><Sparkles size={20}/></span><div><h2>Chat with Genie</h2><p>{sending ? "Working on your request…" : "Ready to help • English & Hinglish"}</p></div></div>
+                <span className="safe-chip"><ShieldCheck size={15} /> Safety checks on</span>
               </div>
-            )}
-
-            {messages.map((m) => {
-              if (m.role === "system_event") {
-                return (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-center gap-1.5 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full py-1 px-3 w-fit mx-auto"
-                  >
-                    <Truck className="w-3.5 h-3.5" />
-                    <span>{m.content}</span>
+              <div className="chat-scroll" aria-live="polite" aria-label="Conversation">
+                {messages.length === 0 && (
+                  <div className="welcome-area">
+                    <div className="welcome-context"><span className="context-dot"/>{suggestions?.context.label ?? "Your next meal"}</div>
+                    <h2>What are you<br className="welcome-break"/> craving, <em>{firstName}?</em></h2>
+                    <p>Tell me what you want to eat. I'll find options, build your cart and let you review every detail before you order.</p>
+                    {suggestions?.context && (
+                      <button className="context-suggestion" disabled={busy} onClick={() => sendChat(suggestions.context.prompts[0])}>
+                        <CloudRain size={21}/><span><strong>{suggestions.context.city} · {suggestions.context.weatherSummary}</strong><small>{suggestions.context.recommendedCuisines.slice(0, 3).join(" · ")} <span className="muted"> (demo weather)</span></small></span><ArrowUpRight size={17} className="ml-auto"/>
+                      </button>
+                    )}
+                    <div className="suggestion-heading">Get started with an idea</div>
+                    <div className="suggestions-grid">
+                      {quickPrompts.map(({ title, detail, prompt, Icon, tone }) => (
+                        <button key={title} className="prompt-card" disabled={busy} onClick={() => sendChat(prompt)}>
+                          <span className={`prompt-icon ${tone}`}><Icon size={20}/></span><span className="prompt-copy"><strong>{title}</strong><small>{detail}</small></span><ArrowUpRight size={14} className="prompt-arrow"/>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="welcome-note"><ShieldCheck size={15}/> Your dietary preferences are applied to every order.</div>
                   </div>
-                );
-              }
+                )}
 
-              const isUser = m.role === "user";
-              return (
-                <div key={m.id} className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-                  <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
-                      isUser
-                        ? "bg-orange-600 text-white"
-                        : "bg-slate-50 border border-slate-200 text-slate-800 space-y-2.5"
-                    }`}
-                  >
-                    {/* Visible MCP Tool Trace */}
-                    {!isUser && m.toolTrace && m.toolTrace.length > 0 && (
-                      <div className="space-y-1.5 pb-1">
-                        {m.toolTrace.map((t) => {
-                          const isOpen = Boolean(expandedTrace[t.id]);
-                          return (
-                            <div
-                              key={t.id}
-                              className={`rounded-xl border text-xs ${
-                                t.ok === false
-                                  ? "bg-red-50/80 border-red-200"
-                                  : "bg-white border-slate-200"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedTrace((prev) => ({ ...prev, [t.id]: !isOpen }))
-                                }
-                                className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left"
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  {isOpen ? (
-                                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  ) : (
-                                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  )}
-                                  <code className="font-mono font-semibold text-indigo-700">
-                                    {t.tool}
-                                  </code>
-                                  {t.guardrail && (
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                        t.guardrail.startsWith("blocked")
-                                          ? "bg-red-100 text-red-700"
-                                          : "bg-emerald-100 text-emerald-700"
-                                      }`}
-                                    >
-                                      {t.guardrail}
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[10px] text-slate-400 shrink-0">
-                                  {t.durationMs !== undefined ? `${t.durationMs}ms` : "running..."}
-                                </span>
-                              </button>
-                              {isOpen && (
-                                <div className="px-3 pb-2.5 pt-1 border-t border-slate-100 space-y-1 font-mono text-[11px] text-slate-600 overflow-x-auto">
-                                  <div>
-                                    <span className="text-slate-400">args:</span>{" "}
-                                    {JSON.stringify(t.args)}
+                {messages.map((m) => {
+                  if (m.role === "system_event") return <div key={m.id} className="system-event"><Truck size={15}/>{m.content}</div>;
+                  const isUser = m.role === "user";
+                  const preview = [...(m.toolTrace ?? [])].reverse().find((t) => t.tool === "preview_order" && t.ok)?.result as {total?: number; expires_at?: string; delivery_address?: string} | undefined;
+                  const showConfirm = !isUser && m.id === latestAssistant?.id && m.hasPendingConfirmation && !cart?.empty;
+                  return (
+                    <article key={m.id} className={`message ${isUser ? "user-message" : "assistant-message"}`}>
+                      {!isUser && <span className="message-avatar genie-avatar"><Sparkles size={17}/></span>}
+                      <div className="message-main">
+                        <div className="message-label">{isUser ? "You" : "Genie"} {!isUser && m.engine && <span className="engine-label">{m.engine}</span>}</div>
+                        <div className="message-content">
+                          {!isUser && !!m.toolTrace?.length && (
+                            <div className="trace-list">
+                              <div className="trace-heading"><Terminal size={14}/> MCP activity <span>{m.toolTrace.length} {m.toolTrace.length === 1 ? "call" : "calls"}</span></div>
+                              {m.toolTrace.map((t) => {
+                                const expanded = Boolean(expandedTrace[t.id]);
+                                const running = t.ok === undefined;
+                                return (
+                                  <div key={t.id} className={`trace-item ${t.ok === false ? "trace-blocked" : ""}`}>
+                                    <button aria-expanded={expanded} className="trace-toggle" onClick={() => setExpandedTrace((prev) => ({ ...prev, [t.id]: !expanded }))}>
+                                      <span className={`trace-state ${running ? "running" : t.ok ? "success" : "failed"}`}>{running ? <Loader2 size={14} className="animate-spin"/> : t.ok ? <CheckCircle2 size={14}/> : <AlertTriangle size={14}/>}</span>
+                                      <span className="trace-name"><strong>{TOOL_LABELS[t.tool] ?? t.tool}</strong><code>{t.tool}</code></span>
+                                      {t.guardrail && <span className={`trace-badge ${t.guardrail.startsWith("blocked") ? "blocked" : ""}`}>{t.guardrail}</span>}
+                                      <span className="trace-time">{running ? "Running" : t.durationMs !== undefined ? `${t.durationMs} ms` : t.ok ? "Done" : "Blocked"}</span>
+                                      {expanded ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
+                                    </button>
+                                    {t.summary && <p className="trace-summary">{t.summary}</p>}
+                                    {expanded && <div className="trace-details"><div>Arguments</div><pre>{JSON.stringify(t.args, null, 2)}</pre>{t.result !== undefined && <><div>Result</div><pre>{JSON.stringify(t.result, null, 2)}</pre></>}</div>}
                                   </div>
-                                  {t.result !== undefined && (
-                                    <pre className="max-h-40 overflow-y-auto bg-slate-50 p-2 rounded-lg text-[10px]">
-                                      {JSON.stringify(t.result, null, 2)}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
+                                );
+                              })}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Message Body */}
-                    <div className="space-y-1">
-                      {m.content ? (
-                        isUser ? (
-                          <p>{m.content}</p>
-                        ) : (
-                          renderFormattedText(m.content)
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-400 animate-pulse">
-                          Thinking & calling MCP tools...
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 1-Click Confirm CTA if preview_order succeeded */}
-                    {!isUser && m.hasPendingConfirmation && (
-                      <div className="pt-1 flex flex-wrap gap-2">
-                        <button
-                          disabled={sending}
-                          onClick={() =>
-                            sendChat(
-                              m.requiresHighValue
-                                ? "Yes, I confirm placing this high-value order above ₹2000"
-                                : "Yes, confirm and place the order"
-                            )
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {m.requiresHighValue ? "Confirm High-Value Order" : "Yes, Place Order"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            <div ref={chatEndRef} />
-          </div>
-
-          {/* Chat Input */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendChat(input);
-            }}
-            className="p-3 border-t border-slate-200 bg-white flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={startVoiceInput}
-              title="Voice Input"
-              className={`p-2.5 rounded-xl border transition ${
-                listening
-                  ? "bg-red-50 border-red-300 text-red-600 animate-pulse"
-                  : "border-slate-200 text-slate-500 hover:bg-slate-50"
-              }`}
-            >
-              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder='Try "spicy veg under 300 in 30 mins" or "make it two"...'
-              className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-            />
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-1.5 transition"
-            >
-              <Send className="w-4 h-4" />
-              Send
-            </button>
-          </form>
-        </section>
-
-        {/* Right Sidebar: Live Cart & Live Order Tracker */}
-        <aside className="lg:col-span-4 space-y-5">
-          {/* Live Cart Panel */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShoppingBag className="w-4 h-4 text-orange-600" />
-                <h3 className="font-bold text-sm text-slate-900">Live Cart</h3>
-              </div>
-              {cart && !cart.empty && (
-                <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" /> ~{cart.estimated_eta_minutes}m
-                </span>
-              )}
-            </div>
-
-            {!cart || cart.empty ? (
-              <div className="py-8 text-center text-xs text-slate-400">
-                Your cart is empty. Ask Genie or explore menus to add dishes!
-              </div>
-            ) : (
-              <>
-                <div className="text-xs font-semibold text-orange-700 bg-orange-50 px-2.5 py-1.5 rounded-lg">
-                  {cart.restaurant?.name} ({cart.restaurant?.city})
-                </div>
-
-                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                  {cart.items.map((item) => (
-                    <div
-                      key={item.dish_id}
-                      className="flex items-center justify-between gap-2 text-xs border-b border-slate-100 pb-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-800 truncate">{item.name}</div>
-                        <div className="text-slate-500">₹{item.unit_price} each</div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          onClick={() => updateCartQty(item.dish_id, item.quantity - 1)}
-                          className="p-1 rounded-md border border-slate-200 hover:bg-slate-100"
-                        >
-                          {item.quantity === 1 ? (
-                            <Trash2 className="w-3 h-3 text-red-500" />
-                          ) : (
-                            <Minus className="w-3 h-3" />
                           )}
-                        </button>
-                        <span className="w-5 text-center font-bold">{item.quantity}</span>
-                        <button
-                          onClick={() => updateCartQty(item.dish_id, item.quantity + 1)}
-                          className="p-1 rounded-md border border-slate-200 hover:bg-slate-100"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                        <span className="w-12 text-right font-semibold">₹{item.line_total}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="pt-1 space-y-1 text-xs text-slate-600">
-                  <div className="flex justify-between">
-                    <span>Subtotal</span>
-                    <span>₹{cart.subtotal}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Delivery Fee</span>
-                    <span>{cart.delivery_fee === 0 ? "FREE" : `₹${cart.delivery_fee}`}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-sm text-slate-900 pt-1 border-t border-slate-100">
-                    <span>Total</span>
-                    <span>₹{cart.total}</span>
-                  </div>
-                </div>
-
-                {cart.requires_high_value_confirm && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-start gap-1.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>High-value order (&gt; ₹2,000) requires extra confirmation.</span>
-                  </div>
-                )}
-
-                {!cartConfirmPreview ? (
-                  <button
-                    onClick={handleManualPreview}
-                    className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
-                  >
-                    Preview Order
-                  </button>
-                ) : (
-                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
-                    <div className="text-[11px] text-emerald-900 font-medium">
-                      Confirmation ID: <code>{cartConfirmPreview.confirmation_id}</code>
-                    </div>
-                    <button
-                      onClick={handleManualPlace}
-                      className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                    >
-                      {cartConfirmPreview.requires_high_value_confirm
-                        ? `Confirm High-Value ₹${cartConfirmPreview.total} & Order`
-                        : `Confirm ₹${cartConfirmPreview.total} & Place Order`}
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {/* Live Order Tracker (G3) */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Truck className="w-4 h-4 text-emerald-600" />
-                <h3 className="font-bold text-sm text-slate-900">Live Order Tracker</h3>
-              </div>
-              {activeOrders.length > 0 && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 animate-pulse">
-                  LIVE SSE
-                </span>
-              )}
-            </div>
-
-            {!recentOrder ? (
-              <div className="py-6 text-center text-xs text-slate-400">
-                No orders yet. Confirm a cart to watch live status updates!
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-bold text-slate-900">{recentOrder.restaurant.name}</div>
-                    <div className="text-[11px] text-slate-500 font-mono">{recentOrder.order_id}</div>
-                  </div>
-                  <div className="text-right">
-                    <div className="font-bold text-slate-900">₹{recentOrder.total}</div>
-                    <div className="text-[11px] text-slate-500">
-                      ETA {recentOrder.estimated_eta_minutes}m
-                    </div>
-                  </div>
-                </div>
-
-                {recentOrder.status === "CANCELLED" ? (
-                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-1.5">
-                    <XCircle className="w-4 h-4" /> Order Cancelled
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {ORDER_STEPS.map((step, idx) => {
-                      const currentIdx = ORDER_STEPS.indexOf(recentOrder.status);
-                      const done = idx <= currentIdx;
-                      const current = idx === currentIdx && recentOrder.status !== "DELIVERED";
-                      return (
-                        <div key={step} className="flex items-center gap-2 text-xs">
-                          <span
-                            className={`w-2.5 h-2.5 rounded-full ${
-                              current
-                                ? "bg-orange-500 animate-ping"
-                                : done
-                                  ? "bg-emerald-500"
-                                  : "bg-slate-200"
-                            }`}
-                          />
-                          <span
-                            className={
-                              done ? "font-semibold text-slate-900" : "text-slate-400"
-                            }
-                          >
-                            {step.replace(/_/g, " ")}
-                          </span>
+                          {m.content ? <div className="message-text">{isUser ? <p>{m.content}</p> : renderFormattedText(m.content)}</div> : <div className="thinking"><span/><span/><span/> <span className="thinking-text">Genie is working…</span></div>}
+                          {showConfirm && (
+                            <div className="chat-confirm">
+                              <div className="heading-with-icon"><ShieldCheck size={21}/><div><strong>{m.requiresHighValue ? "High-value order approval" : "Ready for your approval"}</strong><p>{preview?.total !== undefined ? money(preview.total) : "Review your cart total"} · {m.requiresHighValue ? "Extra confirmation required" : "Nothing is placed until you confirm"}</p></div></div>
+                              <button className="confirm-button" disabled={busy} onClick={() => {
+                                if (preview?.expires_at && Date.parse(preview.expires_at) <= Date.now()) { setCartNotice("The preview expired. Ask Genie to preview again."); setMessages((prev) => prev.map((msg) => ({...msg, hasPendingConfirmation: false}))); return; }
+                                sendChat(m.requiresHighValue ? "Yes, I confirm placing this high-value order above ₹2000" : "Yes, confirm and place the order");
+                              }}><CheckCircle2 size={17}/>{m.requiresHighValue ? "Confirm high-value order" : "Yes, place order"}</button>
+                            </div>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {["PLACED", "ACCEPTED", "PREPARING"].includes(recentOrder.status) && (
-                  <button
-                    onClick={() => handleCancelOrder(recentOrder.order_id)}
-                    className="w-full py-1.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold"
-                  >
-                    Cancel Order
-                  </button>
-                )}
+                        {!isUser && m.content && (!sending || m.id !== latestAssistant?.id) && (
+                          <button className="read-aloud" onClick={() => toggleSpeech(m)} aria-label={speakingId === m.id ? "Stop reading" : "Read response aloud"}>{speakingId === m.id ? <VolumeX size={15}/> : <Volume2 size={15}/>} {speakingId === m.id ? "Stop reading" : "Read aloud"}</button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+                <div ref={chatEndRef}/>
               </div>
-            )}
-          </div>
-        </aside>
-      </main>
 
-      {showProfile && (
-        <ProfileModal
-          token={token}
-          user={user}
-          onClose={() => setShowProfile(false)}
-          onUpdated={(u) => {
-            setUser(u);
-            refreshWorkspaceData(token);
-          }}
-        />
-      )}
-      {showMcp && <McpModal token={token} onClose={() => setShowMcp(false)} />}
-      {showExplorer && (
-        <ExplorerModal
-          token={token}
-          city={user.city}
-          onClose={() => setShowExplorer(false)}
-          onCartChanged={() => refreshWorkspaceData(token)}
-        />
-      )}
+              <div className="composer-area">
+                <form className="composer" onSubmit={(e) => { e.preventDefault(); sendChat(input); }}>
+                  <input value={input} onChange={(e) => setInput(e.target.value)} maxLength={2000} aria-label="Message Genie" placeholder={listening ? "Listening continuously… speak naturally, pause anytime, click mic or Send when ready" : "Ask Genie anything about your next meal…"}/>
+                  <div className="composer-actions">
+                    <button type="button" className="text-button text-xs px-2" onClick={() => setVoiceLang((l) => l === "en-IN" ? "hi-IN" : "en-IN")} title="Switch voice recognition language">
+                      {voiceLang === "en-IN" ? "EN" : "HI"}
+                    </button>
+                    <button type="button" className={`voice-button ${listening ? "listening" : ""}`} onClick={startVoiceInput} aria-label={listening ? "Stop voice input" : "Start continuous voice input"} title={listening ? "Stop listening" : "Continuous voice input"}>{listening ? <MicOff size={20}/> : <Mic size={20}/>}</button>
+                    <button type="submit" className="send-button" disabled={busy || !input.trim()} aria-label="Send message">{sending ? <Loader2 size={18} className="animate-spin"/> : <Send size={18}/>} <span>Send</span></button>
+                  </div>
+                </form>
+                <div className="composer-caption">
+                  <span><ShieldCheck size={13}/> Review before every order</span>
+                  <button type="button" className="text-button text-xs flex items-center gap-1" onClick={() => setAutoSpeak((v) => !v)}>
+                    {autoSpeak ? <Volume2 size={13}/> : <VolumeX size={13}/>} {autoSpeak ? "Auto-voice ON" : "Auto-voice OFF"}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <aside className="checkout-column">
+              <section className="right-panel preferences-panel">
+                <div className="panel-heading compact"><div className="heading-with-icon"><span className="section-icon green"><ShieldCheck size={19}/></span><div><h2>Your preferences</h2><p>Applied to every request</p></div></div><button className="text-button" disabled={busy} onClick={() => setShowProfile(true)}>Edit</button></div>
+                <div className="preference-content">
+                  <div className="preference-row"><span><Leaf size={16}/> Diet</span><strong>{DIET_LABELS[user.diet]}</strong></div>
+                  <div className="preference-row"><span><Wallet size={16}/> Budget</span><strong>{money(user.defaultBudget)}</strong></div>
+                  <div className="allergen-row"><span>Blocked allergens</span><div>{user.allergens.length ? user.allergens.map((a) => <span className="allergen-pill" key={a}>{a.replace(/_/g, " ")}</span>) : <span className="muted">None selected</span>}</div></div>
+                </div>
+              </section>
+              <section id="live-cart" className="right-panel cart-panel">
+                <div className="panel-heading compact"><div className="heading-with-icon"><span className="section-icon orange"><ShoppingBag size={19}/></span><div><h2>Your cart</h2><p>{itemCount ? `${itemCount} ${itemCount === 1 ? "item" : "items"} · live` : "Ready when you are"}</p></div></div><span className="count-pill">{itemCount}</span></div>
+                <div className="cart-content">
+                  {cartNotice && <div className="notice" role="alert"><AlertTriangle size={16}/><span>{cartNotice}</span><button className="text-button" onClick={() => setCartNotice("")} aria-label="Dismiss notice">×</button></div>}
+                  {!cart ? <div className="cart-empty"><Loader2 className="animate-spin" size={22}/><p>Loading your cart…</p></div> : cart.empty ? (
+                    <div className="cart-empty"><div className="empty-cart-icon"><ShoppingBag size={28} strokeWidth={1.5}/></div><h3>Your bag is empty</h3><p>Ask Genie for food or browse menus to add something delicious.</p><button className="secondary-button" disabled={busy} onClick={() => setShowExplorer(true)}>Explore menus <ArrowRight size={15}/></button></div>
+                  ) : (
+                    <>
+                      <div className="cart-restaurant"><div><strong>{cart.restaurant?.name}</strong><small>{cart.restaurant?.city}</small></div><span className="eta-chip"><Clock size={14}/> {cart.estimated_eta_minutes} min</span></div>
+                      <div className="cart-items">{cart.items.map((item) => (
+                        <div className="cart-item" key={item.dish_id}>
+                          <div className="cart-item-name"><strong>{item.name}</strong><small>{money(item.unit_price)} each · {item.veg_type}{item.jain_friendly ? " · Jain" : ""}</small></div>
+                          <div className="cart-item-controls"><div className="quantity-stepper"><button disabled={busy} aria-label={`Decrease ${item.name}`} onClick={() => updateCartQty(item.dish_id, item.quantity - 1)}>{item.quantity === 1 ? <Trash2 size={13}/> : <Minus size={14}/>}</button><strong>{item.quantity}</strong><button disabled={busy || item.quantity >= 50} aria-label={`Increase ${item.name}`} onClick={() => updateCartQty(item.dish_id, item.quantity + 1)}><Plus size={14}/></button></div><strong>{money(item.line_total)}</strong></div>
+                        </div>
+                      ))}</div>
+                      <div className="cart-totals"><div><span>Subtotal</span><strong>{money(cart.subtotal)}</strong></div><div><span>Delivery fee</span><strong>{cart.delivery_fee ? money(cart.delivery_fee) : "Free"}</strong></div><div className="cart-total"><span>Total</span><strong>{money(cart.total)}</strong></div></div>
+                      {cart.nutrition_totals && cart.nutrition_totals.calories > 0 && (
+                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 px-3 py-2 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-1.5">
+                          <span><strong>{cart.nutrition_totals.calories}</strong> kcal</span>
+                          <span><strong>{cart.nutrition_totals.protein_g}g</strong> protein</span>
+                          <span><strong>{cart.nutrition_totals.carbs_g}g</strong> carbs</span>
+                          <span><strong>{cart.nutrition_totals.fat_g}g</strong> fat</span>
+                          <span className="font-semibold">Score {cart.nutrition_totals.avg_health_score}/100</span>
+                        </div>
+                      )}
+                      <div className={`budget-state ${cart.within_budget ? "" : "over-budget"}`}><Wallet size={15}/>{cart.within_budget ? `Within your ${money(cart.user_budget)} budget` : `${money(cart.total - cart.user_budget)} above your budget`}</div>
+                      <div className="budget-meter" role="progressbar" aria-label="Budget used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(cart.total / Math.max(1, cart.user_budget) * 100))}><div className={cart.within_budget ? "" : "over"} style={{width: `${Math.min(100, cart.total / Math.max(1, cart.user_budget) * 100)}%`}}/></div>
+                      {cart.requires_high_value_confirm && <div className="notice"><AlertTriangle size={17}/> Order exceeds ₹2,000. Explicit high-value confirmation is required.</div>}
+                      {!cartConfirmPreview ? <button className="primary-button checkout-button" disabled={busy} onClick={handleManualPreview}>{cartBusy ? <Loader2 size={17} className="animate-spin"/> : <ShieldCheck size={17}/>} Review order <ArrowRight size={17}/></button> : (
+                        <div className="manual-preview">
+                          <div className="heading-with-icon"><CheckCircle2 size={19}/><div><strong>Order preview</strong><p>Check your total and delivery address.</p></div></div>
+                          <p className="preview-address"><MapPin size={15}/>{cartConfirmPreview.delivery_address}</p>
+                          <div className="preview-id"><span>Confirmation ID</span><code>{cartConfirmPreview.confirmation_id}</code><small>Expires at {new Date(cartConfirmPreview.expires_at).toLocaleTimeString("en-IN", {hour:"2-digit",minute:"2-digit"})}</small></div>
+                          <button className="confirm-button" disabled={busy} onClick={handleManualPlace}>{cartConfirmPreview.requires_high_value_confirm ? "Confirm high-value " : "Confirm & place "}{money(cartConfirmPreview.total)}</button>
+                          <button className="text-button preview-back" disabled={busy} onClick={() => setCartConfirmPreview(null)}>Back to cart</button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </section>
+              <section id="order-tracker" className="right-panel tracker-panel">
+                <div className="panel-heading compact"><div className="heading-with-icon"><span className="section-icon blue"><Truck size={19}/></span><div><h2>Order tracking</h2><p>{activeOrders.length ? `${activeOrders.length} active order${activeOrders.length > 1 ? "s" : ""}` : "Order history"}</p></div></div><span className={`live-chip ${orderStream ? "" : "offline"}`}><span/>{orderStream ? "Live" : "Reconnecting"}</span></div>
+                <div className="tracker-content">
+                  {!recentOrder ? <div className="no-orders"><Truck size={24}/><p>No orders yet</p><small>Confirmed orders appear here with live updates.</small></div> : (
+                    <>
+                      {orders.length > 1 && <select className="order-select" aria-label="Select order to track" value={recentOrder.order_id} onChange={(e) => setSelectedOrderId(e.target.value)}>{orders.map((o) => <option value={o.order_id} key={o.order_id}>{o.restaurant.name} · {statusLabel(o.status)}</option>)}</select>}
+                      <div className="tracked-order"><div><strong>{recentOrder.restaurant.name}</strong><small>{recentOrder.order_id}</small></div><strong>{money(recentOrder.total)}</strong></div>
+                      {recentOrder.status === "CANCELLED" ? <div className="notice"><XCircle size={17}/> Order cancelled</div> : (
+                        <>
+                          <div className="tracker-status"><strong>{statusLabel(recentOrder.status)}</strong>{recentOrder.status !== "DELIVERED" && <span>ETA {recentOrder.estimated_eta_minutes} min</span>}</div>
+                          <div className="order-progress"><div style={{width: `${Math.max(0, ORDER_STEPS.indexOf(recentOrder.status)) / (ORDER_STEPS.length-1) * 100}%`}}/></div>
+                          <ol className="order-steps">{ORDER_STEPS.map((step, idx) => {
+                            const currentIdx = ORDER_STEPS.indexOf(recentOrder.status);
+                            return <li key={step} className={idx === currentIdx ? "current" : idx < currentIdx ? "complete" : ""}><span>{idx < currentIdx || recentOrder.status === "DELIVERED" ? <CheckCircle2 size={16}/> : idx === currentIdx ? <span className="current-dot"/> : <span className="step-dot"/>}</span>{ORDER_LABELS[idx]}</li>;
+                          })}</ol>
+                        </>
+                      )}
+                      {["PLACED","ACCEPTED","PREPARING"].includes(recentOrder.status) && <button className="cancel-button" disabled={busy} onClick={() => handleCancelOrder(recentOrder.order_id)}>Cancel order</button>}
+                    </>
+                  )}
+                  <button className="secondary-button w-full mt-3" onClick={() => setShowHistory(true)}><History size={15}/> Last 10 orders & reviews <ArrowRight size={15}/></button>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </main>
+      </div>
+      {showProfile && <ProfileModal token={token} user={user} onClose={() => setShowProfile(false)} onUpdated={(u) => { setUser(u); setCartConfirmPreview(null); setMessages((prev) => prev.map((m) => ({...m, hasPendingConfirmation:false}))); refreshWorkspaceData(token).catch(() => {}); }}/>}
+      {showMcp && <McpModal token={token} onClose={() => setShowMcp(false)}/>}
+      {showExplorer && <ExplorerModal token={token} city={user.city} onClose={() => setShowExplorer(false)} onCartChanged={() => { setCartConfirmPreview(null); setMessages((prev) => prev.map((m) => ({...m, hasPendingConfirmation:false}))); refreshWorkspaceData(token).catch(() => {}); }}/>}
+      {showHistory && <OrderHistoryModal token={token} onClose={() => setShowHistory(false)} onTrack={(id) => {
+        setSelectedOrderId(id); setShowHistory(false);
+        refreshWorkspaceData(token).catch(() => {});
+        requestAnimationFrame(() => document.getElementById("order-tracker")?.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }}/>}
     </div>
   );
 }

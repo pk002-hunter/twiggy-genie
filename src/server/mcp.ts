@@ -57,6 +57,29 @@ function toolError(err: unknown) {
   };
 }
 
+const nutritionOutputSchema = z.object({
+  calories: z.number(),
+  protein_g: z.number(),
+  carbs_g: z.number(),
+  fat_g: z.number(),
+  fiber_g: z.number(),
+  sugar_g: z.number(),
+  sodium_mg: z.number(),
+  health_score: z.number(),
+  tags: z.array(z.string()),
+});
+
+const cartNutritionTotalsSchema = z.object({
+  calories: z.number(),
+  protein_g: z.number(),
+  carbs_g: z.number(),
+  fat_g: z.number(),
+  fiber_g: z.number(),
+  sugar_g: z.number(),
+  sodium_mg: z.number(),
+  avg_health_score: z.number(),
+});
+
 const dishOutputSchema = z.object({
   dish_id: z.string(),
   name: z.string(),
@@ -68,6 +91,7 @@ const dishOutputSchema = z.object({
   prep_minutes: z.number(),
   eta_minutes: z.number(),
   rating: z.number(),
+  nutrition: nutritionOutputSchema,
 });
 
 const cartOutputSchema = z.object({
@@ -91,6 +115,7 @@ const cartOutputSchema = z.object({
       unit_price: z.number(),
       quantity: z.number(),
       line_total: z.number(),
+      nutrition: nutritionOutputSchema,
     })
   ),
   subtotal: z.number(),
@@ -100,6 +125,7 @@ const cartOutputSchema = z.object({
   requires_high_value_confirm: z.boolean(),
   within_budget: z.boolean(),
   user_budget: z.number(),
+  nutrition_totals: cartNutritionTotalsSchema,
 });
 
 const orderOutputSchema = z.object({
@@ -153,6 +179,9 @@ export function createTwiggyMcpServer(user: AuthenticatedUser): McpServer {
         max_eta_minutes: z.number().optional().describe("Maximum delivery ETA in minutes."),
         min_spice: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1 to 5)."),
         max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1 to 5)."),
+        max_calories: z.number().optional().describe("Maximum calories per dish (kcal)."),
+        min_protein_g: z.number().optional().describe("Minimum protein per dish (grams)."),
+        healthy_only: z.boolean().optional().describe("If true, return only dishes with health_score >= 75."),
         open_only: z.boolean().optional().describe("If true, exclude closed restaurants."),
         limit: z.number().int().min(1).max(30).optional().describe("Maximum restaurants to return (default 12)."),
       },
@@ -205,6 +234,9 @@ export function createTwiggyMcpServer(user: AuthenticatedUser): McpServer {
         max_eta_minutes: z.number().optional().describe("Maximum delivery ETA in minutes."),
         min_spice: z.number().int().min(1).max(5).optional().describe("Minimum spice level (1-5)."),
         max_spice: z.number().int().min(1).max(5).optional().describe("Maximum spice level (1-5)."),
+        max_calories: z.number().optional().describe("Maximum calories per dish (kcal)."),
+        min_protein_g: z.number().optional().describe("Minimum protein per dish (grams)."),
+        healthy_only: z.boolean().optional().describe("Only return dishes with health_score >= 75."),
         veg_only: z.boolean().optional().describe("Only return veg dishes."),
       },
       outputSchema: {

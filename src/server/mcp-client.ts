@@ -16,10 +16,14 @@ export interface McpCallResult {
 
 export async function withMcpClient<T>(
   bearerToken: string,
-  fn: (client: Client) => Promise<T>
+  fn: (client: Client) => Promise<T>,
+  explicitMcpUrl?: string
 ): Promise<T> {
   const port = Number(process.env.PORT || 3000);
-  const mcpUrl = new URL(process.env.MCP_INTERNAL_URL || `http://127.0.0.1:${port}/mcp`);
+  const vercelHost = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}/mcp` : undefined;
+  const mcpUrl = new URL(
+    explicitMcpUrl || process.env.MCP_INTERNAL_URL || vercelHost || `http://127.0.0.1:${port}/mcp`
+  );
 
   const transport = new StreamableHTTPClientTransport(mcpUrl, {
     requestInit: {

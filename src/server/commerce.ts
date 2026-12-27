@@ -11,6 +11,8 @@ import {
 } from "../lib/guardrails";
 import { estimateDeliveryEta, getCityMeta, normalizeCity } from "../lib/geo";
 import { computeCartHash, generateShortId } from "../lib/auth-crypto";
+import { estimateDishNutrition, sumCartNutrition } from "../lib/nutrition";
+import { ensureSeeded } from "./seed";
 import { orderEvents, syncOrderStatus } from "./simulator";
 
 export interface AuthenticatedUser {
@@ -82,10 +84,14 @@ export async function searchRestaurants(
     max_eta_minutes?: number;
     min_spice?: number;
     max_spice?: number;
+    max_calories?: number;
+    min_protein_g?: number;
+    healthy_only?: boolean;
     open_only?: boolean;
     limit?: number;
   }
 ) {
+  await ensureSeeded();
   const targetCity = params.city ? normalizeCity(params.city) : user.city;
   const cityMeta = getCityMeta(targetCity);
   const originLat = targetCity === user.city ? user.lat : cityMeta.lat;
@@ -134,10 +140,18 @@ export async function searchRestaurants(
         if (!safety.allowed) return null;
 
         const eta = estimateDeliveryEta(d.prepMinutes, originLat, originLng, r.lat, r.lng);
+        const nutrition = estimateDishNutrition({
+          name: d.name,
+          vegType: d.vegType,
+          spiceLevel: d.spiceLevel,
+        });
         if (params.max_price !== undefined && d.price > params.max_price) return null;
         if (params.max_eta_minutes !== undefined && eta.etaMinutes > params.max_eta_minutes) return null;
         if (params.min_spice !== undefined && d.spiceLevel < params.min_spice) return null;
         if (params.max_spice !== undefined && d.spiceLevel > params.max_spice) return null;
+        if (params.max_calories !== undefined && nutrition.calories > params.max_calories) return null;
+        if (params.min_protein_g !== undefined && nutrition.protein_g < params.min_protein_g) return null;
+        if (params.healthy_only && nutrition.health_score < 75) return null;
 
         return {
           dish_id: d.id,
@@ -150,6 +164,7 @@ export async function searchRestaurants(
           prep_minutes: d.prepMinutes,
           eta_minutes: eta.etaMinutes,
           rating: d.rating,
+          nutrition,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -169,6 +184,9 @@ export async function searchRestaurants(
       params.max_eta_minutes !== undefined ||
       params.min_spice !== undefined ||
       params.max_spice !== undefined ||
+      params.max_calories !== undefined ||
+      params.min_protein_g !== undefined ||
+      params.healthy_only !== undefined ||
       params.veg_only !== undefined;
 
     if (hasDishFilters && safeDishes.length === 0) continue;
@@ -227,9 +245,13 @@ export async function getMenu(
     max_eta_minutes?: number;
     min_spice?: number;
     max_spice?: number;
+    max_calories?: number;
+    min_protein_g?: number;
+    healthy_only?: boolean;
     veg_only?: boolean;
   }
 ) {
+  await ensureSeeded();
   const restaurant = await prisma.restaurant.findUnique({
     where: { id: params.restaurant_id },
     include: { dishes: true },
@@ -278,10 +300,18 @@ export async function getMenu(
     }
 
     const eta = estimateDeliveryEta(d.prepMinutes, originLat, originLng, restaurant.lat, restaurant.lng);
+    const nutrition = estimateDishNutrition({
+      name: d.name,
+      vegType: d.vegType,
+      spiceLevel: d.spiceLevel,
+    });
     if (params.max_price !== undefined && d.price > params.max_price) continue;
     if (params.max_eta_minutes !== undefined && eta.etaMinutes > params.max_eta_minutes) continue;
     if (params.min_spice !== undefined && d.spiceLevel < params.min_spice) continue;
     if (params.max_spice !== undefined && d.spiceLevel > params.max_spice) continue;
+    if (params.max_calories !== undefined && nutrition.calories > params.max_calories) continue;
+    if (params.min_protein_g !== undefined && nutrition.protein_g < params.min_protein_g) continue;
+    if (params.healthy_only && nutrition.health_score < 75) continue;
 
     safeDishes.push({
       dish_id: d.id,
@@ -295,6 +325,7 @@ export async function getMenu(
       prep_minutes: d.prepMinutes,
       eta_minutes: eta.etaMinutes,
       rating: d.rating,
+      nutrition,
     });
   }
 
@@ -341,6 +372,7 @@ export async function viewCart(user: AuthenticatedUser) {
       requires_high_value_confirm: false,
       within_budget: true,
       user_budget: user.defaultBudget,
+      nutrition_totals: sumCartNutrition([]),
     };
   }
 
@@ -351,17 +383,25 @@ export async function viewCart(user: AuthenticatedUser) {
   const originLng = rest.city === user.city ? user.lng : cityMeta.lng;
   const eta = estimateDeliveryEta(maxPrep, originLat, originLng, rest.lat, rest.lng);
 
-  const mapped = items.map((i) => ({
-    dish_id: i.dishId,
-    name: i.dish.name,
-    veg_type: i.dish.vegType,
-    jain_friendly: i.dish.jainFriendly,
-    spice_level: i.dish.spiceLevel,
-    allergens: parseAllergens(i.dish.allergens),
-    unit_price: i.dish.price,
-    quantity: i.quantity,
-    line_total: i.dish.price * i.quantity,
-  }));
+  const mapped = items.map((i) => {
+    const nutrition = estimateDishNutrition({
+      name: i.dish.name,
+      vegType: i.dish.vegType,
+      spiceLevel: i.dish.spiceLevel,
+    });
+    return {
+      dish_id: i.dishId,
+      name: i.dish.name,
+      veg_type: i.dish.vegType,
+      jain_friendly: i.dish.jainFriendly,
+      spice_level: i.dish.spiceLevel,
+      allergens: parseAllergens(i.dish.allergens),
+      unit_price: i.dish.price,
+      quantity: i.quantity,
+      line_total: i.dish.price * i.quantity,
+      nutrition,
+    };
+  });
 
   const subtotal = mapped.reduce((acc, item) => acc + item.line_total, 0);
   const deliveryFee = calcDeliveryFee(subtotal);
@@ -383,6 +423,7 @@ export async function viewCart(user: AuthenticatedUser) {
     requires_high_value_confirm: total > HIGH_VALUE_THRESHOLD_INR,
     within_budget: total <= user.defaultBudget,
     user_budget: user.defaultBudget,
+    nutrition_totals: sumCartNutrition(mapped),
   };
 }
 

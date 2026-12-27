@@ -133,6 +133,9 @@ model Order {
   estimatedEtaMinutes Int
   placedAt            DateTime    @default(now())
   statusUpdatedAt     DateTime    @default(now())
+  reviewRating        Int?
+  reviewText          String?
+  reviewedAt          DateTime?
   items               OrderItem[]
 
   @@index([userId])

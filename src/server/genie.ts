@@ -71,7 +71,8 @@ STRICT ORDERING & SAFETY RULES:
    - NEVER call place_order in the same turn you add items!
    - If total > ₹2,000 (requires_high_value_confirm = true), explicitly warn the user that the order exceeds ₹2,000 and ask them to confirm AGAIN before passing high_value_confirmed=true to place_order.
 5. CLOSED RESTAURANTS: Never attempt to order from restaurants with is_open=false; warn the user and pick open alternatives.
-6. MULTI-TURN EDITS: Use view_cart and add_to_cart (mode="set" or mode="remove", or replace_restaurant=true) for edits like "make it two" or "swap paneer for something less spicy", then call preview_order again so the user sees the updated total.`;
+6. MULTI-TURN EDITS: Use view_cart and add_to_cart (mode="set" or mode="remove", or replace_restaurant=true) for edits like "make it two" or "swap paneer for something less spicy", then call preview_order again so the user sees the updated total.
+7. NUTRITION INTELLIGENCE: Every dish includes nutrition (calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, sodium_mg, health_score, tags), and view_cart returns nutrition_totals. Use max_calories, min_protein_g, and healthy_only filters when users ask for high-protein, low-calorie, or healthier meals, and highlight macros concisely.`;
 }
 
 export interface GenieRunOutput {
@@ -92,6 +93,7 @@ export async function runGenieTurn(params: {
   bearerToken: string;
   sessionId: string;
   message: string;
+  mcpUrl?: string;
   emit?: (event: string, data: unknown) => void;
 }): Promise<GenieRunOutput> {
   const startedAt = Date.now();
@@ -108,8 +110,10 @@ export async function runGenieTurn(params: {
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
   if (!apiKey || !apiKey.trim()) {
-    const result = await withMcpClient(params.bearerToken, (client) =>
-      runFallbackAgent(client, params.user, params.message, emit)
+    const result = await withMcpClient(
+      params.bearerToken,
+      (client) => runFallbackAgent(client, params.user, params.message, emit),
+      params.mcpUrl
     );
     emit("text_delta", { text: result.reply });
 
@@ -150,7 +154,9 @@ export async function runGenieTurn(params: {
   let lastInteractionId = session?.lastInteractionId ?? undefined;
   let finalReply = "";
 
-  await withMcpClient(params.bearerToken, async (mcpClient) => {
+  await withMcpClient(
+    params.bearerToken,
+    async (mcpClient) => {
     const listed = await mcpClient.listTools();
     const geminiTools = listed.tools.map((t) => ({
       type: "function" as const,
@@ -337,7 +343,7 @@ export async function runGenieTurn(params: {
 
       nextInput = functionResults;
     }
-  });
+  }, params.mcpUrl);
 
   if (!finalReply) {
     finalReply = "Done! Let me know how you'd like to proceed.";

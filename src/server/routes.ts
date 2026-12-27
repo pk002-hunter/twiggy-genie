@@ -17,6 +17,7 @@ import {
 } from "./commerce";
 import { orderEvents } from "./simulator";
 import { getContextualSuggestions } from "../lib/context";
+import { prisma } from "./db";
 
 function handleError(res: Response, err: unknown) {
   if (err instanceof CommerceError) {
@@ -50,6 +51,9 @@ export function createCommerceRouter(): Router {
         max_eta_minutes: q.max_eta_minutes ? Number(q.max_eta_minutes) : undefined,
         min_spice: q.min_spice ? Number(q.min_spice) : undefined,
         max_spice: q.max_spice ? Number(q.max_spice) : undefined,
+        max_calories: q.max_calories ? Number(q.max_calories) : undefined,
+        min_protein_g: q.min_protein_g ? Number(q.min_protein_g) : undefined,
+        healthy_only: q.healthy_only === "true",
         open_only: q.open_only === "true",
         limit: q.limit ? Number(q.limit) : undefined,
       });
@@ -69,6 +73,9 @@ export function createCommerceRouter(): Router {
         max_eta_minutes: q.max_eta_minutes ? Number(q.max_eta_minutes) : undefined,
         min_spice: q.min_spice ? Number(q.min_spice) : undefined,
         max_spice: q.max_spice ? Number(q.max_spice) : undefined,
+        max_calories: q.max_calories ? Number(q.max_calories) : undefined,
+        min_protein_g: q.min_protein_g ? Number(q.min_protein_g) : undefined,
+        healthy_only: q.healthy_only === "true",
         veg_only: q.veg_only === "true",
       });
       res.json(result);
@@ -177,6 +184,52 @@ export function createCommerceRouter(): Router {
     } catch (err) {
       handleError(res, err);
     }
+  });
+
+  // Private order history: the ten latest orders and review fields, kept out of MCP tool outputs.
+  router.get("/orders/history", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orders = (await listOrders(req.user!)).slice(0, 10);
+      const reviewRows = await prisma.order.findMany({
+        where: { userId: req.user!.id, id: { in: orders.map((o) => o.order_id) } },
+        select: { id: true, reviewRating: true, reviewText: true, reviewedAt: true },
+      });
+      const reviews = new Map(reviewRows.map((r) => [r.id, r]));
+      res.json({ orders: orders.map((order) => {
+        const review = reviews.get(order.order_id);
+        return { ...order, review: review?.reviewRating != null ? {
+          rating: review.reviewRating, text: review.reviewText ?? "", reviewed_at: review.reviewedAt?.toISOString() ?? null,
+        } : null };
+      }) });
+    } catch (err) { handleError(res, err); }
+  });
+
+  const reviewSchema = z.object({
+    rating: z.number().int().min(1).max(5),
+    text: z.string().trim().max(500).optional().default(""),
+  });
+
+  router.put("/orders/:id/review", requireAuth, async (req: AuthenticatedRequest, res) => {
+    const parsed = reviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "VALIDATION_ERROR", message: "Choose a rating from 1–5 and a review of 500 characters or fewer." });
+      return;
+    }
+    try {
+      const orderId = String(req.params.id);
+      // trackOrder verifies ownership and synchronizes the simulator status.
+      const order = await trackOrder(req.user!, orderId);
+      if (order.status !== "DELIVERED") {
+        throw new CommerceError("REVIEW_NOT_AVAILABLE", "Only delivered orders can be reviewed.", 409);
+      }
+      const reviewedAt = new Date();
+      const updated = await prisma.order.updateMany({
+        where: { id: orderId, userId: req.user!.id, status: "DELIVERED" },
+        data: { reviewRating: parsed.data.rating, reviewText: parsed.data.text, reviewedAt },
+      });
+      if (!updated.count) throw new CommerceError("REVIEW_NOT_AVAILABLE", "This order cannot be reviewed.", 409);
+      res.json({ review: { rating: parsed.data.rating, text: parsed.data.text, reviewed_at: reviewedAt.toISOString() } });
+    } catch (err) { handleError(res, err); }
   });
 
   router.get("/orders/:id", requireAuth, async (req: AuthenticatedRequest, res) => {

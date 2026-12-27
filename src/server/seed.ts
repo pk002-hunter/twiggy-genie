@@ -31,6 +31,18 @@ interface RawDish {
   rating: number;
 }
 
+let seedPromise: Promise<{ restaurants: number; dishes: number }> | null = null;
+
+export function ensureSeeded(): Promise<{ restaurants: number; dishes: number }> {
+  if (!seedPromise) {
+    seedPromise = seedDatabase(false).catch((err) => {
+      seedPromise = null;
+      throw err;
+    });
+  }
+  return seedPromise;
+}
+
 export async function seedDatabase(force = false): Promise<{ restaurants: number; dishes: number }> {
   const existingCount = await prisma.restaurant.count();
   if (existingCount > 0 && !force) {

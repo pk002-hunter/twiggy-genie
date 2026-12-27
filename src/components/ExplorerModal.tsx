@@ -1,285 +1,173 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { X, Search, Clock, Star, Flame, Plus, Lock } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { X, Search, Clock, Star, Flame, Plus, Lock, ArrowLeft, ArrowRight, ShieldCheck, Loader2, Utensils, SlidersHorizontal, ShoppingBag, ChevronDown, CheckCircle2 } from "lucide-react";
+import { FoodVisual } from "./FoodVisual";
 
 interface DishRow {
-  dish_id: string;
-  name: string;
-  veg_type: string;
-  jain_friendly: boolean;
-  spice_level: number;
-  allergens: string[];
-  price: number;
-  eta_minutes: number;
-  rating: number;
+  dish_id: string; name: string; veg_type: string; jain_friendly: boolean;
+  spice_level: number; allergens: string[]; price: number; eta_minutes: number; rating: number;
+  calories?: number; protein_g?: number;
 }
-
 interface RestaurantRow {
-  restaurant_id: string;
-  name: string;
-  city: string;
-  cuisine: string;
-  description: string;
-  rating: number;
-  is_open: boolean;
-  estimated_eta_minutes: number;
-  top_matching_dishes: DishRow[];
+  restaurant_id: string; name: string; city: string; cuisine: string; description: string;
+  rating: number; is_open: boolean; estimated_eta_minutes: number; top_matching_dishes: DishRow[];
 }
+const CUISINES = ["South Indian", "North Indian", "Biryani", "Chinese", "Street Food", "Healthy", "Desserts", "Seafood"];
+const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
 
-export function ExplorerModal({
-  token,
-  city,
-  onClose,
-  onCartChanged,
-}: {
-  token: string;
-  city: string;
-  onClose: () => void;
-  onCartChanged: () => void;
+export function ExplorerModal({ token, city, onClose, onCartChanged }: {
+  token: string; city: string; onClose: () => void; onCartChanged: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
+  const [maxEta, setMaxEta] = useState("");
+  const [minRating, setMinRating] = useState("");
+  const [openOnly, setOpenOnly] = useState(true);
+  const [sort, setSort] = useState("recommended");
+  const [menuSort, setMenuSort] = useState("recommended");
+  const [menuQuery, setMenuQuery] = useState("");
+  const [showFilters, setShowFilters] = useState(true);
   const [restaurants, setRestaurants] = useState<RestaurantRow[]>([]);
   const [selectedRest, setSelectedRest] = useState<RestaurantRow | null>(null);
   const [menuDishes, setMenuDishes] = useState<DishRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [adding, setAdding] = useState<string | null>(null);
+  const [replaceDish, setReplaceDish] = useState<string | null>(null);
+  const [addedCount, setAddedCount] = useState(0);
+  const requestId = useRef(0);
 
-  async function loadRestaurants() {
-    setLoading(true);
+  async function loadRestaurants(overrides?: { cuisine?: string; reset?: boolean }) {
+    const id = ++requestId.current;
+    setLoading(true); setFeedback("");
     try {
       const qs = new URLSearchParams({ city, limit: "24" });
-      if (query.trim()) qs.set("query", query.trim());
-      if (cuisine) qs.set("cuisine", cuisine);
-      if (maxPrice) qs.set("max_price", maxPrice);
-      const res = await fetch(`/api/restaurants?${qs.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
+      if (!overrides?.reset) {
+        const chosen = overrides?.cuisine ?? cuisine;
+        if (query.trim()) qs.set("query", query.trim());
+        if (chosen) qs.set("cuisine", chosen);
+        if (maxPrice) qs.set("max_price", maxPrice);
+        if (maxEta) qs.set("max_eta_minutes", maxEta);
+        if (minRating) qs.set("min_rating", minRating);
+        if (openOnly) qs.set("open_only", "true");
+      } else qs.set("open_only", "true");
+      const res = await fetch(`/api/restaurants?${qs}`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Could not find restaurants.");
+      if (id === requestId.current) setRestaurants(data.restaurants ?? []);
+    } catch (err) {
+      if (id === requestId.current) { setRestaurants([]); setFeedback(err instanceof Error ? err.message : "Could not load restaurants."); }
+    } finally { if (id === requestId.current) setLoading(false); }
+  }
+  useEffect(() => { void loadRestaurants(); }, [city, token]);
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape" && !adding) onClose(); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [onClose, adding]);
+  function resetFilters() {
+    setQuery(""); setCuisine(""); setMaxPrice(""); setMaxEta(""); setMinRating(""); setOpenOnly(true); setSort("recommended");
+    void loadRestaurants({ reset: true });
+  }
+  function selectCuisine(c: string) { setCuisine(c); void loadRestaurants({ cuisine: c }); }
+  async function openMenu(r: RestaurantRow) {
+    const id = ++requestId.current;
+    setSelectedRest(r); setFeedback(""); setMenuDishes([]); setReplaceDish(null); setMenuQuery(""); setMenuSort("recommended"); setLoading(true);
+    try {
+      const res = await fetch(`/api/restaurants/${r.restaurant_id}/menu`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Could not load menu.");
+      if (id === requestId.current) setMenuDishes(data.dishes ?? []);
+    } catch (err) { if (id === requestId.current) setFeedback(`Blocked: ${err instanceof Error ? err.message : "Could not load menu"}`); }
+    finally { if (id === requestId.current) setLoading(false); }
+  }
+  function backToRestaurants() {
+    requestId.current++; setLoading(false); setSelectedRest(null); setFeedback(""); setReplaceDish(null);
+  }
+  async function handleAdd(dishId: string, replace = false) {
+    if (adding) return;
+    setFeedback(""); setReplaceDish(null); setAdding(dishId);
+    try {
+      const res = await fetch("/api/cart/items", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ dish_id: dishId, quantity: 1, replace_restaurant: replace }),
       });
       const data = await res.json();
-      setRestaurants(data.restaurants ?? []);
-    } finally {
-      setLoading(false);
-    }
+      if (!res.ok) {
+        if (data.error === "DIFFERENT_RESTAURANT") {
+          setReplaceDish(dishId); setFeedback("Your cart contains food from another restaurant. Replace it with this dish?");
+        } else setFeedback(`Blocked: ${data.message || "Unable to add dish."}`);
+        return;
+      }
+      const dish = menuDishes.find((d)=>d.dish_id===dishId);
+      setAddedCount((n)=>n+1); setFeedback(`${dish?.name ?? "Dish"} added to your cart.`); onCartChanged();
+    } catch { setFeedback("Blocked: Couldn't add the dish. Please try again."); }
+    finally { setAdding(null); }
   }
-
-  useEffect(() => {
-    loadRestaurants();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [city, cuisine]);
-
-  async function openMenu(r: RestaurantRow) {
-    setSelectedRest(r);
-    setFeedback("");
-    const res = await fetch(`/api/restaurants/${r.restaurant_id}/menu`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    setMenuDishes(data.dishes ?? []);
-  }
-
-  async function handleAdd(dishId: string) {
-    setFeedback("");
-    const res = await fetch("/api/cart/items", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ dish_id: dishId, quantity: 1, replace_restaurant: true }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback(`Blocked: ${data.message}`);
-      return;
-    }
-    setFeedback("Added to cart!");
-    onCartChanged();
-  }
-
+  const sorted = [...restaurants].sort((a,b) => sort === "rating" ? b.rating-a.rating : sort === "eta" ? a.estimated_eta_minutes-b.estimated_eta_minutes : sort === "price" ? (a.top_matching_dishes?.[0]?.price ?? Infinity)-(b.top_matching_dishes?.[0]?.price ?? Infinity) : 0);
+  const dishes = menuDishes.filter((dish) => dish.name.toLowerCase().includes(menuQuery.toLowerCase())).sort((a,b) => menuSort==="price" ? a.price-b.price : menuSort==="rating" ? b.rating-a.rating : menuSort==="eta" ? a.eta_minutes-b.eta_minutes : 0);
+  const feedbackError = feedback.startsWith("Blocked") || !!replaceDish || (!selectedRest && !!feedback);
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-4xl w-full h-[82vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              {selectedRest ? `${selectedRest.name} — Menu` : `Explore Restaurants in ${city}`}
-            </h2>
-            <p className="text-xs text-slate-500">
-              Automatically filtered by your diet & allergen guardrails
-            </p>
+    <div className="fixed inset-0 z-50 modal-overlay backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+      <section role="dialog" aria-modal="true" aria-label="Explore menus" className="explorer-dialog">
+        <header className="explorer-header">
+          <div className="heading-with-icon">
+            {selectedRest ? <button disabled={!!adding} className="explorer-back" onClick={backToRestaurants} aria-label="Back to restaurants"><ArrowLeft size={21}/></button> : <span className="section-icon green"><Utensils size={21}/></span>}
+            <div><h2>{selectedRest ? selectedRest.name : `Explore ${city}`}</h2><p><ShieldCheck size={14}/> Diet and allergen filters applied</p></div>
           </div>
-          <div className="flex items-center gap-2">
-            {selectedRest && (
-              <button
-                onClick={() => setSelectedRest(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-white"
-              >
-                ← Back to Restaurants
-              </button>
-            )}
-            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600">
-              <X className="w-5 h-5" />
-            </button>
+          <div className="explorer-header-actions">{addedCount > 0 && <button className="secondary-button" disabled={!!adding} onClick={onClose}><ShoppingBag size={16}/> View cart</button>}<button disabled={!!adding} aria-label="Close menu explorer" className="icon-button" onClick={onClose}><X size={22}/></button></div>
+        </header>
+        {!selectedRest ? <>
+          <div className="explorer-filter-area">
+            <form className="explorer-search-row" onSubmit={(e)=>{e.preventDefault();void loadRestaurants();}}>
+              <div className="explorer-search"><Search size={19}/><input aria-label="Search restaurants or dishes" placeholder="Search dishes, restaurants or cuisines…" value={query} onChange={(e)=>setQuery(e.target.value)}/>{query && <button type="button" aria-label="Clear search" onClick={()=>setQuery("")}><X size={16}/></button>}</div>
+              <button type="button" className="secondary-button" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><SlidersHorizontal size={17}/> Filters <ChevronDown size={14}/></button>
+              <button className="primary-button" type="submit" disabled={loading}><Search size={16}/> Search</button>
+            </form>
+            {showFilters && <div className="explorer-filters">
+              <label><span>Maximum price</span><input type="number" min={1} placeholder="Any amount" value={maxPrice} onChange={(e)=>setMaxPrice(e.target.value)}/></label>
+              <label><span>Delivery time</span><select value={maxEta} onChange={(e)=>setMaxEta(e.target.value)}><option value="">Any time</option><option value="20">Within 20 min</option><option value="30">Within 30 min</option><option value="45">Within 45 min</option></select></label>
+              <label><span>Restaurant rating</span><select value={minRating} onChange={(e)=>setMinRating(e.target.value)}><option value="">Any rating</option><option value="4">4.0+</option><option value="4.5">4.5+</option></select></label>
+              <label className="filter-checkbox"><input type="checkbox" checked={openOnly} onChange={(e)=>setOpenOnly(e.target.checked)}/> Open only</label>
+              <button className="text-button" onClick={resetFilters} disabled={loading}>Clear filters</button>
+              <button className="primary-button" disabled={loading} onClick={()=>loadRestaurants()}>Apply filters</button>
+            </div>}
           </div>
-        </div>
-
-        {!selectedRest ? (
-          <>
-            <div className="p-3 border-b border-slate-100 flex flex-wrap gap-2">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && loadRestaurants()}
-                  placeholder="Search dish or restaurant..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs"
-                />
-              </div>
-              <select
-                value={cuisine}
-                onChange={(e) => setCuisine(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
-              >
-                <option value="">All Cuisines</option>
-                {["South Indian", "North Indian", "Biryani", "Chinese", "Street Food", "Healthy", "Desserts", "Seafood"].map(
-                  (c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  )
-                )}
-              </select>
-              <input
-                type="number"
-                value={maxPrice}
-                onChange={(e) => setMaxPrice(e.target.value)}
-                placeholder="Max ₹"
-                className="w-24 px-3 py-2 rounded-xl border border-slate-200 text-xs"
-              />
-              <button
-                onClick={loadRestaurants}
-                className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-semibold hover:bg-orange-700"
-              >
-                Filter
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 grid sm:grid-cols-2 gap-3">
-              {loading ? (
-                <div className="col-span-2 text-center py-12 text-sm text-slate-500">
-                  Loading restaurants...
-                </div>
-              ) : restaurants.length === 0 ? (
-                <div className="col-span-2 text-center py-12 text-sm text-slate-500">
-                  No safe matching restaurants found.
-                </div>
-              ) : (
-                restaurants.map((r) => (
-                  <button
-                    key={r.restaurant_id}
-                    onClick={() => openMenu(r)}
-                    className="text-left p-4 rounded-xl border border-slate-200 hover:border-orange-400 hover:shadow-md transition bg-white flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-slate-900">{r.name}</span>
-                        {r.is_open ? (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                            Open
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 flex items-center gap-1">
-                            <Lock className="w-3 h-3" /> Closed
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-500 mt-0.5">{r.cuisine}</div>
-                      <p className="text-xs text-slate-600 mt-2 line-clamp-2">{r.description}</p>
-                    </div>
-
-                    <div className="flex items-center gap-4 mt-3 pt-2 border-t border-slate-100 text-xs text-slate-600">
-                      <span className="flex items-center gap-1 font-semibold text-amber-600">
-                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                        {r.rating}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" /> ~{r.estimated_eta_minutes}m
-                      </span>
-                      <span className="ml-auto text-orange-600 font-semibold">View Menu →</span>
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="flex-1 overflow-y-auto p-4 space-y-2">
-            {feedback && (
-              <div
-                className={`p-2.5 rounded-xl text-xs font-medium ${
-                  feedback.startsWith("Blocked")
-                    ? "bg-red-50 text-red-700 border border-red-200"
-                    : "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                }`}
-              >
-                {feedback}
-              </div>
-            )}
-            {!selectedRest.is_open && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
-                This restaurant is currently closed — ordering is disabled by server guardrails.
-              </div>
-            )}
-            <div className="grid sm:grid-cols-2 gap-2.5">
-              {menuDishes.map((d) => (
-                <div
-                  key={d.dish_id}
-                  className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full ${
-                          d.veg_type === "veg"
-                            ? "bg-emerald-500"
-                            : d.veg_type === "egg"
-                              ? "bg-amber-500"
-                              : "bg-red-500"
-                        }`}
-                      />
-                      <span className="font-semibold text-sm text-slate-900">{d.name}</span>
-                      {d.jain_friendly && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
-                          Jain
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-1 flex items-center gap-2.5">
-                      <span className="font-semibold text-slate-800">₹{d.price}</span>
-                      <span className="flex items-center gap-0.5">
-                        <Clock className="w-3 h-3" /> {d.eta_minutes}m
-                      </span>
-                      <span className="flex items-center gap-0.5">
-                        <Flame className="w-3 h-3 text-orange-500" /> {d.spice_level}/5
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    disabled={!selectedRest.is_open}
-                    onClick={() => handleAdd(d.dish_id)}
-                    className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add
-                  </button>
-                </div>
-              ))}
-            </div>
+          <div className="explorer-body">
+            <div className="explorer-section-heading"><h3>Explore by cuisine</h3>{cuisine && <button className="text-button" onClick={()=>selectCuisine("")}>Show all</button>}</div>
+            <div className="cuisine-strip">{CUISINES.map(c=><button key={c} onClick={()=>selectCuisine(cuisine===c?"":c)} aria-pressed={cuisine===c} className={`cuisine-tile ${cuisine===c?"selected":""}`}><FoodVisual cuisine={c}/><span>{c}</span></button>)}</div>
+            <div className="explorer-results-bar"><div><h3>{cuisine || "Restaurants near you"}</h3><p>{loading ? "Searching…" : `${sorted.length} matching restaurants`} · Photos are illustrative</p></div><label className="sort-field"><span>Sort by</span><select value={sort} onChange={(e)=>setSort(e.target.value)}><option value="recommended">Recommended</option><option value="rating">Top rated</option><option value="eta">Fastest delivery</option><option value="price">Matching dish price</option></select></label></div>
+            {feedback && <div className="notice" role="alert">{feedback}</div>}
+            {loading ? <div className="explorer-empty"><Loader2 className="animate-spin" size={27}/><strong>Finding delicious options…</strong></div> : sorted.length===0 ? <div className="explorer-empty"><Search size={29}/><strong>No matching restaurants</strong><p>Try different cuisine, price or search filters. Your safety preferences stay active.</p><button className="secondary-button" onClick={resetFilters}>Reset filters</button></div> :
+              <div className="restaurant-grid">{sorted.map(r=>{
+                const match = r.top_matching_dishes?.[0];
+                const lowest = r.top_matching_dishes?.length ? Math.min(...r.top_matching_dishes.map(d=>d.price)) : null;
+                return <button key={r.restaurant_id} className="restaurant-card" onClick={()=>openMenu(r)}>
+                  <div className="restaurant-cover"><FoodVisual cuisine={r.cuisine} name={match?.name} diet={match?.veg_type}/><span className={`restaurant-open ${r.is_open?"is-open":"is-closed"}`}>{r.is_open ? <span className="open-dot"/> : <Lock size={12}/>} {r.is_open?"Open":"Closed"}</span><span className="photo-rating"><Star size={14} fill="currentColor"/> {r.rating.toFixed(1)}</span></div>
+                  <div className="restaurant-card-body"><h4>{r.name}</h4><div className="restaurant-meta"><span>{r.cuisine}</span><span>·</span><span><Clock size={13}/> {r.estimated_eta_minutes} min</span></div><p>{r.description}</p>{match && <div className="matching-dish"><ShieldCheck size={14}/><span>Matching dish: <strong>{match.name}</strong></span></div>}<div className="restaurant-card-foot"><span>{lowest!==null ? `Matches from ${money(lowest)}` : "View available dishes"}</span><strong>View menu <ArrowRight size={15}/></strong></div></div>
+                </button>;
+              })}</div>}
           </div>
-        )}
-      </div>
+        </> : <>
+          <div className="menu-banner"><FoodVisual cuisine={selectedRest.cuisine} name={selectedRest.top_matching_dishes?.[0]?.name} diet={selectedRest.top_matching_dishes?.[0]?.veg_type}/><div className="menu-banner-content"><span>{selectedRest.cuisine} · {selectedRest.city}</span><h3>{selectedRest.name}</h3><div><span><Star size={15} fill="currentColor"/> {selectedRest.rating.toFixed(1)}</span><span><Clock size={15}/> {selectedRest.estimated_eta_minutes} min</span><span>{selectedRest.is_open?"Open for orders":"Currently closed"}</span></div><small>Illustrative food photography</small></div></div>
+          <div className="menu-searchbar"><div className="explorer-search"><Search size={18}/><input aria-label="Search this restaurant menu" placeholder="Find a dish on this menu…" value={menuQuery} onChange={(e)=>setMenuQuery(e.target.value)}/></div><label className="sort-field"><select aria-label="Sort dishes" value={menuSort} onChange={(e)=>setMenuSort(e.target.value)}><option value="recommended">Recommended</option><option value="price">Price: low to high</option><option value="rating">Top rated</option><option value="eta">Fastest delivery</option></select></label></div>
+          <div className="explorer-body menu-body">
+            {feedback && <div className={`explorer-feedback ${feedbackError?"feedback-error":"feedback-success"}`} role={feedbackError?"alert":"status"}>{feedbackError?<ShieldCheck size={19}/>:<CheckCircle2 size={19}/>}<div><p>{feedback}</p>{replaceDish&&<div className="flex gap-2 mt-2"><button className="primary-button" disabled={!!adding} onClick={()=>handleAdd(replaceDish,true)}>Replace cart</button><button className="secondary-button" disabled={!!adding} onClick={()=>{setReplaceDish(null);setFeedback("");}}>Keep cart</button></div>}</div></div>}
+            {!selectedRest.is_open && <div className="notice"><Lock size={16}/> This restaurant is closed. Adding dishes is disabled.</div>}
+            <div className="explorer-section-heading"><h3>{loading?"Loading menu…":`${dishes.length} matching dishes`}</h3><span>Illustrative photos</span></div>
+            {loading ? <div className="explorer-empty"><Loader2 size={27} className="animate-spin"/><strong>Loading menu…</strong></div> : dishes.length===0 ? <div className="explorer-empty"><Utensils size={29}/><strong>No dishes match</strong><p>Try a different search. Your dietary and allergen preferences remain active.</p></div> :
+             <div className="dish-grid">{dishes.map(d=><article key={d.dish_id} className="dish-card">
+                <div className="dish-photo-wrap"><FoodVisual cuisine={selectedRest.cuisine} name={d.name} diet={d.veg_type}/><span className={`diet-badge diet-${d.veg_type}`}><span/>{d.veg_type==="veg"?"Veg":d.veg_type==="egg"?"Egg":"Non-veg"}</span></div>
+                <div className="dish-card-body"><div className="dish-name-row"><h4>{d.name}</h4>{d.jain_friendly&&<span className="jain-tag">Jain</span>}</div><div className="dish-metrics"><span><Star size={13} fill="currentColor"/> {d.rating.toFixed(1)}</span><span><Clock size={13}/> {d.eta_minutes} min</span><span><Flame size={13}/> {d.spice_level}/5</span></div>
+                 {!!d.allergens?.length && <div className="dish-allergens">Contains: {d.allergens.map(a=>a.replace(/_/g," ")).join(", ")}</div>}
+                 <div className="dish-card-foot"><strong>{money(d.price)}</strong><button className="primary-button" disabled={!selectedRest.is_open||!!adding} aria-label={`Add ${d.name} to cart`} onClick={()=>handleAdd(d.dish_id)}>{adding===d.dish_id?<Loader2 size={15} className="animate-spin"/>:<Plus size={16}/>} Add</button></div>
+                </div></article>)}</div>}
+          </div>
+        </>}
+        <footer className="explorer-footer"><span><ShieldCheck size={15}/> Server-enforced preferences · Photos are AI-generated examples</span>{selectedRest && <button className="primary-button" disabled={!!adding} onClick={onClose}><ShoppingBag size={17}/> View cart <ArrowRight size={15}/></button>}</footer>
+      </section>
     </div>
   );
 }

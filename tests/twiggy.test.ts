@@ -12,6 +12,7 @@ import {
   sanitizeRestaurantDescription,
 } from "../src/lib/guardrails";
 import { estimateDeliveryEta } from "../src/lib/geo";
+import { estimateDishNutrition } from "../src/lib/nutrition";
 
 let server: http.Server;
 let baseUrl = "";
@@ -99,6 +100,14 @@ describe("Unit: Guardrails & Geo ETA", () => {
     const eta = estimateDeliveryEta(15, 12.968, 77.587, 12.99, 77.6);
     expect(eta.etaMinutes).toBeGreaterThan(15);
     expect(eta.distanceKm).toBeGreaterThan(0);
+  });
+
+  it("estimates dish nutrition macros and health score deterministically", () => {
+    const bowl = estimateDishNutrition({ name: "Grilled Chicken Bowl", vegType: "nonveg" });
+    const brownie = estimateDishNutrition({ name: "Chocolate Brownie (Large)", vegType: "egg" });
+    expect(bowl.protein_g).toBeGreaterThan(30);
+    expect(bowl.health_score).toBeGreaterThan(brownie.health_score);
+    expect(brownie.calories).toBeGreaterThan(400);
   });
 });
 

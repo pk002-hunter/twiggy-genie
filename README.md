@@ -52,10 +52,10 @@ npx tsx src/server/seed.ts
 
 ### 3. Run Development or Production Server
 ```bash
-# Development
+# Development (Next.js App Router + native /api/* & /mcp route handlers)
 npm run dev
 
-# Production build & start
+# Production build & start (Vercel-compatible)
 npm run build
 npm start
 ```
@@ -66,6 +66,13 @@ The unified server runs on **`http://localhost:3000`**:
 - Health Check: `GET http://localhost:3000/health`
 
 Demo Login in UI: **`demo@twiggy.in`** / **`twiggy123`** (or click **1-Click Demo Login**).
+
+### 4. Deploy to Vercel (with Neon / Supabase Postgres)
+All endpoints (`/mcp`, `/api/*`, `/health`) run as native Next.js App Router route handlers ([`vercel.json`](./vercel.json)) using `WebStandardStreamableHTTPServerTransport` for `/mcp`:
+1. Push this repo to GitHub and import it in **Vercel**.
+2. Create a free PostgreSQL database (e.g. **Neon** or **Supabase**) and set `DATABASE_URL="postgresql://..."` in Vercel Environment Variables.
+3. Set `GEMINI_API_KEY` and `GEMINI_MODEL="gemini-3.5-flash-lite"` in Vercel Environment Variables.
+4. Deploy — `vercel-build` automatically switches Prisma to PostgreSQL (`scripts/prepare-prisma.mjs`), pushes the schema, builds Next.js, and auto-seeds all 120 restaurants & 3,000 dishes on cold start.
 
 ---
 

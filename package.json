@@ -4,10 +4,12 @@
   "description": "Twiggy Genie — Food Delivery Commerce API, Remote Streamable HTTP MCP Server & AI Ordering Agent",
   "main": "src/server/index.ts",
   "scripts": {
-    "dev": "tsx watch src/server/index.ts",
-    "build": "next build",
-    "start": "tsx src/server/index.ts --prod",
-    "db:push": "prisma db push && prisma generate",
+    "dev": "next dev",
+    "dev:express": "tsx watch src/server/index.ts",
+    "build": "node scripts/prepare-prisma.mjs && prisma generate && next build",
+    "vercel-build": "node scripts/prepare-prisma.mjs && prisma db push --skip-generate && prisma generate && next build",
+    "start": "next start",
+    "db:push": "node scripts/prepare-prisma.mjs && prisma db push && prisma generate",
     "db:seed": "tsx src/server/seed.ts",
     "test": "vitest run",
     "eval": "tsx evals/run_evals.ts"

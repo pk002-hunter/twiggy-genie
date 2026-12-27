@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Sparkles, ShieldCheck, Utensils, ArrowRight } from "lucide-react";
+import { Sparkles, ShieldCheck, Utensils, ArrowRight, MapPin, MessageCircle, ShoppingBag, Truck } from "lucide-react";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const DIETS = [
@@ -106,40 +106,25 @@ export function AuthScreen({
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-orange-50 via-white to-amber-50 flex items-center justify-center p-4">
-      <div className="max-w-5xl w-full grid md:grid-cols-2 gap-8 items-center">
-        <div className="space-y-6 p-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-orange-100 text-orange-700 text-xs font-semibold">
-            <Sparkles className="w-3.5 h-3.5" />
-            Twiggy MCP + Genie AI Ordering
+    <div className="auth-shell">
+      <div className="auth-hero">
+        <div className="brand-lockup auth-brand"><span className="brand-mark"><Utensils size={24}/></span><div><div className="brand-name">twiggy<span>.</span></div><div className="brand-caption">GENIE</div></div></div>
+        <div className="auth-story">
+          <div className="auth-kicker"><Sparkles size={16}/> Your personal food assistant</div>
+          <h1>Good food.<br/> <em>Less guesswork.</em></h1>
+          <p>From the first craving to your doorstep, Genie finds meals that fit your diet, budget and delivery preferences.</p>
+          <div className="auth-demo-dialog">
+            <div className="auth-demo-message"><MessageCircle size={19}/><div><small>YOU</small><strong>Something spicy, under ₹300.</strong></div></div>
+            <div className="auth-demo-chat"><span className="genie-avatar"><Sparkles size={20}/></span><div><small>GENIE</small><p>I'll find matching meals and check your preferences before we order.</p></div></div>
+            <div className="auth-demo-checks"><span><ShieldCheck size={15}/> Diet & allergens checked</span><span><ShoppingBag size={15}/> Review before checkout</span></div>
           </div>
-          <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight text-slate-900">
-            Order smart, <span className="text-orange-600">safely</span>, across 6 cities.
-          </h1>
-          <p className="text-slate-600 text-base leading-relaxed">
-            120 restaurants, 3,000 dishes, real-time delivery ETAs, and server-enforced diet,
-            allergen, budget, and confirmation-ID guardrails exposed over Streamable HTTP MCP.
-          </p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-            <div className="bg-white/90 border border-orange-100 rounded-xl p-4 shadow-sm">
-              <ShieldCheck className="w-5 h-5 text-emerald-600 mb-2" />
-              <div className="font-semibold text-sm text-slate-900">Code-Enforced Safety</div>
-              <div className="text-xs text-slate-500 mt-1">
-                Zero allergen leaks, strict veg/Jain rules, and prompt-injection sanitization.
-              </div>
-            </div>
-            <div className="bg-white/90 border border-orange-100 rounded-xl p-4 shadow-sm">
-              <Utensils className="w-5 h-5 text-orange-600 mb-2" />
-              <div className="font-semibold text-sm text-slate-900">Live MCP + Genie</div>
-              <div className="text-xs text-slate-500 mt-1">
-                Streaming tool traces, Hinglish support, weather suggestions, and live order SSE.
-              </div>
-            </div>
-          </div>
+          <div className="auth-stats"><div><strong>6</strong><span>Indian cities</span></div><div><strong>120</strong><span>Restaurants</span></div><div><strong>3,000</strong><span>Dishes</span></div></div>
         </div>
-
-        <div className="bg-white rounded-2xl shadow-xl border border-slate-200/80 p-6 md:p-8">
+        <div className="auth-footer"><MapPin size={15}/> Bengaluru · Mumbai · Delhi · Hyderabad · Chennai · Pune</div>
+      </div>
+      <div className="auth-form-side">
+        <div className="auth-form-card">
+          <div className="auth-form-heading"><h2>{mode === "login" ? "Welcome back" : "Create your account"}</h2><p>{mode === "login" ? "Log in and let Genie handle your cravings." : "Set your food preferences for safer ordering."}</p></div>
           <div className="flex gap-2 p-1 bg-slate-100 rounded-xl mb-6">
             <button
               type="button"
@@ -301,7 +286,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+              className="primary-button w-full"
             >
               {loading ? "Please wait..." : mode === "login" ? "Log In" : "Create Account"}
               <ArrowRight className="w-4 h-4" />
@@ -313,11 +298,12 @@ export function AuthScreen({
               type="button"
               disabled={loading}
               onClick={handleDemoLogin}
-              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition flex items-center justify-center gap-2"
+              className="auth-demo-button"
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              1-Click Demo Login (Aarav • Bengaluru • Veg • No Peanut)
+              <Sparkles className="w-4 h-4" />
+              Try the demo workspace <ArrowRight className="w-4 h-4 ml-auto"/>
             </button>
+            <p className="auth-demo-caption">Aarav · Bengaluru · Vegetarian · Peanuts blocked</p>
           </div>
         </div>
       </div>

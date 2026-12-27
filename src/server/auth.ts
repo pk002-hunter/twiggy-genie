@@ -9,6 +9,7 @@ import {
 import { getCityMeta, normalizeCity } from "../lib/geo";
 import { normalizeDiet, parseAllergens } from "../lib/guardrails";
 import { AuthenticatedUser, toAuthenticatedUser } from "./commerce";
+import { ensureSeeded } from "./seed";
 
 export interface AuthenticatedRequest extends Request {
   user?: AuthenticatedUser;
@@ -106,6 +107,7 @@ export function createAuthRouter(): Router {
   const router = Router();
 
   router.post("/auth/signup", async (req, res) => {
+    await ensureSeeded();
     const parsed = signupSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
@@ -152,6 +154,7 @@ export function createAuthRouter(): Router {
   });
 
   router.post("/auth/login", async (req, res) => {
+    await ensureSeeded();
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
@@ -211,6 +214,7 @@ export function createAuthRouter(): Router {
   // POST /api/eval/token -> {"diet": "...", "allergens": [...], "city": "...", "budget": 500}
   // creates a fresh user with that profile and returns {"token": "..."}
   router.post("/eval/token", async (req, res) => {
+    await ensureSeeded();
     const parsed = evalTokenSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: "VALIDATION_ERROR", details: parsed.error.flatten() });
