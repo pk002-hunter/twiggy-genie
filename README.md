@@ -39,6 +39,12 @@
 
 ---
 
+## Evaluator playground (web UI)
+
+Open **Evaluator playground** in the workspace navigation, or select **Test Genie** above the chat. Choose one of six scenarios: allergen protection, budget intelligence, prompt-injection defense, multi-turn ordering, high-value confirmation, or ask-vs-act ambiguity.
+
+Each run creates a fresh temporary evaluation identity through the public evaluation endpoint and sends the selected prompt to the real streaming chat API. The screen shows the actual reply, MCP tool activity, timings, guardrail results, and observed cart/profile/order state. Test orders are isolated from the logged-in user's personal order history, and the multi-turn test requires an explicit click to approve its final test order. Results are observations for an evaluator to inspect, not fabricated or automatic benchmark scores. Use **Observability** to view the separately saved M6 benchmark and account-scoped tool telemetry.
+
 ## Quick Start
 
 ### 1. Prerequisites

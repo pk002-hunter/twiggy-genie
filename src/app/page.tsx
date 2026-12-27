@@ -48,6 +48,7 @@ import { OrderHistoryModal } from "@/components/OrderHistoryModal";
 import { ObservabilityModal } from "@/components/ObservabilityModal";
 import { EvaluatorPlayground } from "@/components/EvaluatorPlayground";
 import { ExecutionTrace, type ToolTraceItem } from "@/components/ExecutionTrace";
+
 import { toRomanHinglish } from "@/lib/hinglish";
 
 interface ChatMsg {
@@ -377,6 +378,7 @@ export default function TwiggyGeniePage() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let streamFinished = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -425,7 +427,7 @@ export default function TwiggyGeniePage() {
                       ...m,
                       hasPendingConfirmation: isPreview
                         ? true
-                        : payload.tool === "place_order" && payload.ok
+                        : ["place_order", "add_to_cart"].includes(payload.tool) && payload.ok
                           ? false
                           : m.hasPendingConfirmation,
                       requiresHighValue: isPreview ? requiresHighVal : m.requiresHighValue,
@@ -445,6 +447,7 @@ export default function TwiggyGeniePage() {
           } else if (eventType === "cart_update") {
             setCart(payload);
           } else if (eventType === "done") {
+            streamFinished = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === botMsgId
@@ -452,6 +455,7 @@ export default function TwiggyGeniePage() {
                       ...m,
                       content: payload.reply || m.content,
                       engine: payload.engine,
+                      latencyMs: payload.latencyMs,
                     }
                   : m
               )
@@ -466,21 +470,23 @@ export default function TwiggyGeniePage() {
             }
             refreshWorkspaceData(token).catch(() => {});
           } else if (eventType === "error") {
+            streamFinished = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === botMsgId
-                  ? { ...m, content: `Error: ${payload.message || "Agent failed"}` }
+                  ? { ...m, hasPendingConfirmation: false, content: `Error: ${payload.message || "Agent failed"}` }
                   : m
               )
             );
           }
         }
       }
+      if (!streamFinished) throw new Error("The response ended before completion. Review the cart and order history before retrying.");
     } catch (err) {
       setMessages((prev) =>
         prev.map((m) =>
           m.id === botMsgId
-            ? { ...m, content: `Connection error: ${err instanceof Error ? err.message : "Failed"}` }
+            ? { ...m, hasPendingConfirmation: false, content: `Connection error: ${err instanceof Error ? err.message : "Failed"}` }
             : m
         )
       );
@@ -831,7 +837,7 @@ export default function TwiggyGeniePage() {
                     <article key={m.id} className={`message ${isUser ? "user-message" : "assistant-message"}`}>
                       {!isUser && <span className="message-avatar genie-avatar"><Sparkles size={17}/></span>}
                       <div className="message-main">
-                        <div className="message-label">{isUser ? "You" : "Genie"} {!isUser && m.engine && <span className="engine-label">{m.engine}</span>}</div>
+                        <div className="message-label">{isUser ? "You" : "Genie"} {!isUser && m.engine && <span className="engine-label">{m.engine === "offline-fallback" ? "Local fallback" : m.engine}{m.latencyMs !== undefined && ` · ${(m.latencyMs / 1000).toFixed(1)}s`}</span>}</div>
                         <div className="message-content">
                           {!isUser && !!m.toolTrace?.length && <ExecutionTrace items={m.toolTrace} running={sending && m.id === latestAssistant?.id}/>}
                           {m.content ? <div className="message-text">{isUser ? <p>{m.content}</p> : renderFormattedText(m.content)}</div> : <div className="thinking"><span/><span/><span/> <span className="thinking-text">Genie is working…</span></div>}

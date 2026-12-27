@@ -28,6 +28,7 @@ export function EvaluatorPlayground({ onClose }: { onClose: () => void }) {
   const controller = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
 
   function revokeSandbox() {
     const previous = sandbox.current;
@@ -40,7 +41,16 @@ export function EvaluatorPlayground({ onClose }: { onClose: () => void }) {
     closeRef.current?.focus();
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      if (event.key === "Tab") {
+        const focusable = [...(dialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), summary, [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])") ?? [])].filter(el => el.getClientRects().length > 0);
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
+    };
     document.addEventListener("keydown", escape);
     return () => {
       document.body.style.overflow = overflow;
@@ -63,7 +73,8 @@ export function EvaluatorPlayground({ onClose }: { onClose: () => void }) {
   const latest = runs.at(-1);
   const nextIndex = runs.length;
   const nextIsConfirmation = selected.id === "multi" && nextIndex === 2;
-  const latestPreview = latest?.trace.findLast(t => t.tool === "preview_order" && t.ok)?.result as { total?: number; requires_high_value_confirm?: boolean; expires_at?: string } | undefined;
+  const latestCheckout = [...(latest?.trace ?? [])].reverse().find(t => t.ok && ["preview_order", "add_to_cart", "place_order"].includes(t.tool));
+  const latestPreview = (latestCheckout?.tool === "preview_order" ? latestCheckout.result : undefined) as { total?: number; requires_high_value_confirm?: boolean; expires_at?: string } | undefined;
   const canConfirm = Boolean(latestPreview && (!latestPreview.expires_at || Date.parse(latestPreview.expires_at) > Date.now()));
   const nextPrompt = nextIsConfirmation && latestPreview?.requires_high_value_confirm && typeof latestPreview.total === "number" ? `Yes, confirm ₹${latestPreview.total}` : selected.steps[nextIndex];
 
@@ -137,7 +148,7 @@ export function EvaluatorPlayground({ onClose }: { onClose: () => void }) {
   }
 
   return <div className="lab-overlay" role="presentation" onClick={e => { if (e.target === e.currentTarget && !running) onClose(); }}>
-    <section className="lab-dialog" role="dialog" aria-modal="true" aria-labelledby="lab-title">
+    <section ref={dialogRef} className="lab-dialog" role="dialog" aria-modal="true" aria-labelledby="lab-title">
       <header className="lab-header">
         <div className="lab-header-icon"><FlaskConical size={24}/></div><div><h2 id="lab-title">Evaluator playground</h2><p>Run real ordering and safety scenarios in an isolated account.</p></div>
         <button ref={closeRef} className="icon-button lab-close" aria-label="Close playground" onClick={onClose}><X size={21}/></button>
@@ -165,7 +176,7 @@ export function EvaluatorPlayground({ onClose }: { onClose: () => void }) {
           </div>}
         </div>
       </div>
-      <footer className="lab-footer"><div><small>{nextPrompt ? "Next prompt" : "Scenario finished"}</small><strong>{nextPrompt ?? "Reset to repeat or select another test."}</strong>{nextIsConfirmation && !canConfirm && <small className="lab-confirm-warning">A successful, unexpired preview is required before approval.</small>}</div><button className="lab-run-button" disabled={running || !nextPrompt || Boolean(latest && !latest.done) || (nextIsConfirmation && !canConfirm)} onClick={runStep}>{running ? <Loader2 size={17} className="animate-spin"/> : <Play size={17}/>} {running ? "Running…" : nextIsConfirmation ? "Place isolated test order" : runs.length ? "Run next turn" : "Run scenario"}<ArrowRight size={16}/></button></footer>
+      <footer className="lab-footer"><div><small>{running ? "Current prompt" : nextPrompt ? "Next prompt" : latest?.done ? "Scenario finished" : "Reset required"}</small><strong>{running ? latest?.prompt : nextPrompt ?? "Reset to repeat or select another test."}</strong>{!running && nextIsConfirmation && !canConfirm && <small className="lab-confirm-warning">A successful, unexpired preview is required before approval.</small>}</div><button className="lab-run-button" disabled={running || !nextPrompt || Boolean(latest && !latest.done) || (nextIsConfirmation && !canConfirm)} onClick={runStep}>{running ? <Loader2 size={17} className="animate-spin"/> : <Play size={17}/>} {running ? "Running…" : nextIsConfirmation ? "Place isolated test order" : runs.length && nextPrompt ? "Run next turn" : latest?.done ? "Completed" : "Run scenario"}<ArrowRight size={16}/></button></footer>
     </section>
   </div>;
 }
