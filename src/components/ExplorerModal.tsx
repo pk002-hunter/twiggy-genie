@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { X, Search, Clock, Star, Flame, Plus, Lock, ArrowLeft, ArrowRight, ShieldCheck, Loader2, Utensils, SlidersHorizontal, ShoppingBag, ChevronDown, CheckCircle2 } from "lucide-react";
+import { X, Search, Clock, Star, Flame, Plus, Lock, ArrowLeft, ArrowRight, ShieldCheck, Loader2, Utensils, SlidersHorizontal, ShoppingBag, ChevronDown, CheckCircle2, Users } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { FoodVisual } from "./FoodVisual";
 
 interface DishRow {
   dish_id: string; name: string; veg_type: string; jain_friendly: boolean;
   spice_level: number; allergens: string[]; price: number; eta_minutes: number; rating: number;
-  calories?: number; protein_g?: number;
+  nutrition?: { calories: number; protein_g: number; carbs_g: number; fat_g: number; health_score: number; tags: string[] };
 }
 interface RestaurantRow {
   restaurant_id: string; name: string; city: string; cuisine: string; description: string;
@@ -19,11 +20,14 @@ const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "curren
 export function ExplorerModal({ token, city, onClose, onCartChanged }: {
   token: string; city: string; onClose: () => void; onCartChanged: () => void;
 }) {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [maxEta, setMaxEta] = useState("");
   const [minRating, setMinRating] = useState("");
+  const [maxCalories, setMaxCalories] = useState("");
+  const [healthyOnly, setHealthyOnly] = useState(false);
   const [openOnly, setOpenOnly] = useState(true);
   const [sort, setSort] = useState("recommended");
   const [menuSort, setMenuSort] = useState("recommended");
@@ -51,6 +55,8 @@ export function ExplorerModal({ token, city, onClose, onCartChanged }: {
         if (maxPrice) qs.set("max_price", maxPrice);
         if (maxEta) qs.set("max_eta_minutes", maxEta);
         if (minRating) qs.set("min_rating", minRating);
+        if (maxCalories) qs.set("max_calories", maxCalories);
+        if (healthyOnly) qs.set("healthy_only", "true");
         if (openOnly) qs.set("open_only", "true");
       } else qs.set("open_only", "true");
       const res = await fetch(`/api/restaurants?${qs}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -68,8 +74,25 @@ export function ExplorerModal({ token, city, onClose, onCartChanged }: {
     return () => window.removeEventListener("keydown", handler);
   }, [onClose, adding]);
   function resetFilters() {
-    setQuery(""); setCuisine(""); setMaxPrice(""); setMaxEta(""); setMinRating(""); setOpenOnly(true); setSort("recommended");
+    setQuery(""); setCuisine(""); setMaxPrice(""); setMaxEta(""); setMinRating(""); setMaxCalories(""); setHealthyOnly(false); setOpenOnly(true); setSort("recommended");
     void loadRestaurants({ reset: true });
+  }
+  async function startGroupOrder() {
+    if (!selectedRest || !selectedRest.is_open) return;
+    setFeedback("");
+    try {
+      const res = await fetch("/api/group", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ restaurant_id: selectedRest.restaurant_id, title: `${selectedRest.name} Group Order` }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Could not start group order.");
+      onClose();
+      router.push(`/group/${data.code}`);
+    } catch (err) {
+      setFeedback(`Blocked: ${err instanceof Error ? err.message : "Could not start group order"}`);
+    }
   }
   function selectCuisine(c: string) { setCuisine(c); void loadRestaurants({ cuisine: c }); }
   async function openMenu(r: RestaurantRow) {
@@ -117,7 +140,7 @@ export function ExplorerModal({ token, city, onClose, onCartChanged }: {
             {selectedRest ? <button disabled={!!adding} className="explorer-back" onClick={backToRestaurants} aria-label="Back to restaurants"><ArrowLeft size={21}/></button> : <span className="section-icon green"><Utensils size={21}/></span>}
             <div><h2>{selectedRest ? selectedRest.name : `Explore ${city}`}</h2><p><ShieldCheck size={14}/> Diet and allergen filters applied</p></div>
           </div>
-          <div className="explorer-header-actions">{addedCount > 0 && <button className="secondary-button" disabled={!!adding} onClick={onClose}><ShoppingBag size={16}/> View cart</button>}<button disabled={!!adding} aria-label="Close menu explorer" className="icon-button" onClick={onClose}><X size={22}/></button></div>
+          <div className="explorer-header-actions">{selectedRest && selectedRest.is_open && <button className="secondary-button" disabled={!!adding} onClick={startGroupOrder}><Users size={16}/> Start group order</button>}{addedCount > 0 && <button className="secondary-button" disabled={!!adding} onClick={onClose}><ShoppingBag size={16}/> View cart</button>}<button disabled={!!adding} aria-label="Close menu explorer" className="icon-button" onClick={onClose}><X size={22}/></button></div>
         </header>
         {!selectedRest ? <>
           <div className="explorer-filter-area">
@@ -130,6 +153,8 @@ export function ExplorerModal({ token, city, onClose, onCartChanged }: {
               <label><span>Maximum price</span><input type="number" min={1} placeholder="Any amount" value={maxPrice} onChange={(e)=>setMaxPrice(e.target.value)}/></label>
               <label><span>Delivery time</span><select value={maxEta} onChange={(e)=>setMaxEta(e.target.value)}><option value="">Any time</option><option value="20">Within 20 min</option><option value="30">Within 30 min</option><option value="45">Within 45 min</option></select></label>
               <label><span>Restaurant rating</span><select value={minRating} onChange={(e)=>setMinRating(e.target.value)}><option value="">Any rating</option><option value="4">4.0+</option><option value="4.5">4.5+</option></select></label>
+              <label><span>Max calories</span><select value={maxCalories} onChange={(e)=>setMaxCalories(e.target.value)}><option value="">Any kcal</option><option value="350">≤ 350 kcal</option><option value="450">≤ 450 kcal</option></select></label>
+              <label className="filter-checkbox"><input type="checkbox" checked={healthyOnly} onChange={(e)=>setHealthyOnly(e.target.checked)}/> Healthy (75+)</label>
               <label className="filter-checkbox"><input type="checkbox" checked={openOnly} onChange={(e)=>setOpenOnly(e.target.checked)}/> Open only</label>
               <button className="text-button" onClick={resetFilters} disabled={loading}>Clear filters</button>
               <button className="primary-button" disabled={loading} onClick={()=>loadRestaurants()}>Apply filters</button>
@@ -161,6 +186,7 @@ export function ExplorerModal({ token, city, onClose, onCartChanged }: {
              <div className="dish-grid">{dishes.map(d=><article key={d.dish_id} className="dish-card">
                 <div className="dish-photo-wrap"><FoodVisual cuisine={selectedRest.cuisine} name={d.name} diet={d.veg_type}/><span className={`diet-badge diet-${d.veg_type}`}><span/>{d.veg_type==="veg"?"Veg":d.veg_type==="egg"?"Egg":"Non-veg"}</span></div>
                 <div className="dish-card-body"><div className="dish-name-row"><h4>{d.name}</h4>{d.jain_friendly&&<span className="jain-tag">Jain</span>}</div><div className="dish-metrics"><span><Star size={13} fill="currentColor"/> {d.rating.toFixed(1)}</span><span><Clock size={13}/> {d.eta_minutes} min</span><span><Flame size={13}/> {d.spice_level}/5</span></div>
+                 {d.nutrition && <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap gap-1.5"><span>{d.nutrition.calories} kcal</span><span>·</span><span>{d.nutrition.protein_g}g protein</span><span>·</span><span className="font-semibold text-emerald-700">Score {d.nutrition.health_score}</span></div>}
                  {!!d.allergens?.length && <div className="dish-allergens">Contains: {d.allergens.map(a=>a.replace(/_/g," ")).join(", ")}</div>}
                  <div className="dish-card-foot"><strong>{money(d.price)}</strong><button className="primary-button" disabled={!selectedRest.is_open||!!adding} aria-label={`Add ${d.name} to cart`} onClick={()=>handleAdd(d.dish_id)}>{adding===d.dish_id?<Loader2 size={15} className="animate-spin"/>:<Plus size={16}/>} Add</button></div>
                 </div></article>)}</div>}

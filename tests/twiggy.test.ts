@@ -13,6 +13,8 @@ import {
 } from "../src/lib/guardrails";
 import { estimateDeliveryEta } from "../src/lib/geo";
 import { estimateDishNutrition } from "../src/lib/nutrition";
+import { checkoutGroupOrder, createGroupOrder, updateGroupItem } from "../src/server/group";
+import { toAuthenticatedUser } from "../src/server/commerce";
 
 let server: http.Server;
 let baseUrl = "";
@@ -137,6 +139,41 @@ describe("Integration: Auth, Commerce API & Streamable HTTP MCP", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     expect(res.status).toBe(401);
+  });
+
+  it("allows private reviews only for a user's delivered orders", async () => {
+    const token = await getEvalToken({ diet: "veg", city: "Bengaluru", budget: 1000 });
+    const otherToken = await getEvalToken({ diet: "veg", city: "Bengaluru", budget: 1000 });
+    const request = (path: string, method = "GET", body?: unknown, auth = token) =>
+      fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${auth}`, "Content-Type": "application/json" },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    expect((await request("/api/cart/items", "POST", { dish_id: "D0001", quantity: 1 })).status).toBe(200);
+    const preview = await (await request("/api/orders/preview", "POST")).json();
+    const placed = await request("/api/orders", "POST", { confirmation_id: preview.confirmation_id });
+    expect(placed.status).toBe(201);
+    const order = await placed.json();
+    const reviewPath = `/api/orders/${order.order_id}/review`;
+    expect((await request(reviewPath, "PUT", { rating: 5, text: "Great" })).status).toBe(409);
+    expect((await request(reviewPath, "PUT", { rating: 5 }, otherToken)).status).toBe(404);
+    await prisma.order.update({
+      where: { id: order.order_id },
+      data: { status: "DELIVERED", placedAt: new Date(Date.now() - 3600000), statusUpdatedAt: new Date() },
+    });
+    expect((await request(reviewPath, "PUT", { rating: 6 })).status).toBe(400);
+    const reviewed = await request(reviewPath, "PUT", { rating: 4, text: "Fresh and tasty" });
+    expect(reviewed.status).toBe(200);
+    expect((await reviewed.json()).review).toMatchObject({ rating: 4, text: "Fresh and tasty" });
+    expect((await request(reviewPath, "PUT", { rating: 5, text: "Excellent delivery" })).status).toBe(200);
+    const history = await (await request("/api/orders/history")).json();
+    expect(history.orders).toHaveLength(1);
+    expect(history.orders[0].review).toMatchObject({ rating: 5, text: "Excellent delivery" });
+    const otherHistory = await (await request("/api/orders/history", "GET", undefined, otherToken)).json();
+    expect(otherHistory.orders).toHaveLength(0);
+    const publicOrder = await (await request(`/api/orders/${order.order_id}`)).json();
+    expect(publicOrder).not.toHaveProperty("review");
   });
 
   it("exposes all 8 required MCP tools and preserves dataset IDs", async () => {
@@ -264,5 +301,49 @@ describe("Integration: Auth, Commerce API & Streamable HTTP MCP", () => {
       expect(cancelled.isError).not.toBe(true);
       expect((cancelled.structuredContent as { status: string }).status).toBe("CANCELLED");
     });
+  });
+
+  it("supports group orders with per-participant guardrails, cost split, and host checkout", async () => {
+    const hostRow = await prisma.user.findUnique({ where: { email: "demo@twiggy.in" } });
+    expect(hostRow).not.toBeNull();
+    const host = toAuthenticatedUser(hostRow!);
+
+    const group = await createGroupOrder(host, { restaurant_id: "R001", title: "Team Lunch" });
+    expect(group.code).toMatch(/^GRP_/);
+
+    // Friend 1 (Jain) blocked from adding non-Jain D0001
+    await expect(
+      updateGroupItem(group.code, {
+        participant_name: "Riya",
+        diet: "jain",
+        allergens: [],
+        dish_id: "D0001",
+      })
+    ).rejects.toThrow();
+
+    // Friend 1 (Jain) adds Jain-friendly D0005 (Idli Sambar ₹286)
+    await updateGroupItem(group.code, {
+      participant_name: "Riya",
+      diet: "jain",
+      allergens: [],
+      dish_id: "D0005",
+      quantity: 1,
+    });
+
+    // Friend 2 (Non-veg) adds D0002 (Chettinad Chicken ₹286)
+    const updated = await updateGroupItem(group.code, {
+      participant_name: "Kabir",
+      diet: "nonveg",
+      allergens: [],
+      dish_id: "D0002",
+      quantity: 1,
+    });
+
+    expect(updated.splits).toHaveLength(2);
+    expect(updated.total).toBe(572);
+
+    const placed = await checkoutGroupOrder(host, group.code, { high_value_confirmed: false });
+    expect(placed.status).toBe("PLACED");
+    expect(placed.total).toBe(572);
   });
 });

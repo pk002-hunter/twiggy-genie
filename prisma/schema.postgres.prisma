@@ -28,6 +28,7 @@ model User {
   confirmations OrderConfirmation[]
   orders        Order[]
   chatSessions  ChatSession[]
+  groupOrders   GroupOrder[]
 }
 
 model AuthToken {
@@ -54,9 +55,10 @@ model Restaurant {
   isOpen      Boolean
   priceBand   Int
 
-  dishes    Dish[]
-  cartItems CartItem[]
-  orders    Order[]
+  dishes      Dish[]
+  cartItems   CartItem[]
+  orders      Order[]
+  groupOrders GroupOrder[]
 
   @@index([city])
   @@index([cuisine])
@@ -75,8 +77,9 @@ model Dish {
   prepMinutes  Int
   rating       Float
 
-  cartItems  CartItem[]
-  orderItems OrderItem[]
+  cartItems       CartItem[]
+  orderItems      OrderItem[]
+  groupOrderItems GroupOrderItem[]
 
   @@index([restaurantId])
   @@index([vegType])
@@ -178,4 +181,36 @@ model ChatMessage {
   createdAt DateTime    @default(now())
 
   @@index([sessionId])
+}
+
+model GroupOrder {
+  id            String           @id @default(cuid())
+  code          String           @unique
+  hostUserId    String
+  hostUser      User             @relation(fields: [hostUserId], references: [id], onDelete: Cascade)
+  restaurantId  String
+  restaurant    Restaurant       @relation(fields: [restaurantId], references: [id])
+  title         String           @default("Group Order")
+  status        String           @default("OPEN")
+  placedOrderId String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  items         GroupOrderItem[]
+
+  @@index([hostUserId])
+}
+
+model GroupOrderItem {
+  id                   String     @id @default(cuid())
+  groupOrderId         String
+  groupOrder           GroupOrder @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  participantName      String
+  participantDiet      String     @default("veg")
+  participantAllergens String     @default("[]")
+  dishId               String
+  dish                 Dish       @relation(fields: [dishId], references: [id])
+  quantity             Int        @default(1)
+  createdAt            DateTime   @default(now())
+
+  @@index([groupOrderId])
 }

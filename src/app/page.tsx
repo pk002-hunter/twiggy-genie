@@ -37,12 +37,14 @@ import {
   History,
   Loader2,
   Settings,
+  Activity,
 } from "lucide-react";
 import { AuthScreen, UserProfile } from "@/components/AuthScreen";
 import { ProfileModal } from "@/components/ProfileModal";
 import { McpModal } from "@/components/McpModal";
 import { ExplorerModal } from "@/components/ExplorerModal";
 import { OrderHistoryModal } from "@/components/OrderHistoryModal";
+import { ObservabilityModal } from "@/components/ObservabilityModal";
 
 interface ToolTraceItem {
   id: string;
@@ -196,6 +198,7 @@ export default function TwiggyGeniePage() {
   const [showMcp, setShowMcp] = useState(false);
   const [showExplorer, setShowExplorer] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showObservability, setShowObservability] = useState(false);
   const [expandedTrace, setExpandedTrace] = useState<Record<string, boolean>>({});
   const [listening, setListening] = useState(false);
   const [voiceLang, setVoiceLang] = useState<"en-IN" | "hi-IN">("en-IN");
@@ -715,6 +718,7 @@ export default function TwiggyGeniePage() {
         <div className="nav-label nav-label-second">Account & tools</div>
         <nav className="nav-links" aria-label="Account and tools">
           <button className="nav-link" disabled={busy} onClick={() => setShowProfile(true)}><Settings size={18} /> Preferences</button>
+          <button className="nav-link" onClick={() => setShowObservability(true)}><Activity size={18} /> Observability</button>
           <button className="nav-link" onClick={() => setShowMcp(true)}><Terminal size={18} /> MCP Connect <ArrowUpRight size={14} className="ml-auto" /></button>
         </nav>
         <div className="nav-bottom">
@@ -952,6 +956,7 @@ export default function TwiggyGeniePage() {
         refreshWorkspaceData(token).catch(() => {});
         requestAnimationFrame(() => document.getElementById("order-tracker")?.scrollIntoView({ behavior: "smooth", block: "center" }));
       }}/>}
+      {showObservability && <ObservabilityModal token={token} onClose={() => setShowObservability(false)} />}
     </div>
   );
 }

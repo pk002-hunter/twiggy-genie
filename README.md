@@ -30,7 +30,12 @@
 - **G1 Streaming & Tool-Call Trace**: Server-Sent Events (`POST /api/chat`) stream text deltas and display live expandable MCP tool cards with latency and guardrail badges.
 - **G2 Preference Memory**: Injects past order history (`favorite_restaurants`, `usual_dishes`, `average_spice_level`) into Genie context for `"order my usual..."` flows.
 - **G3 Live Order Tracking (SSE)**: `GET /api/orders/stream` pushes real-time status transitions into both the Live Order Tracker panel and the chat feed.
-- **Bonus — Hinglish + Time-of-Day & Weather Context + Voice Input**: Understands English and Hinglish requests, adapts suggestions to meal slot and city weather (`/api/suggestions`), and supports browser Web Speech API voice input.
+- **Bonus — Hinglish + Time-of-Day & Weather Context + Continuous Voice + Nutrition + Group Orders + Observability**:
+  - **Continuous Voice Ordering**: Continuous speech recognition (`continuous = true`, `interimResults = true`) across pauses with `en-IN` / `hi-IN` switching and `speechSynthesis` auto-speak.
+  - **Hinglish & Time/Weather Context**: Understands English and Hinglish requests and adapts suggestions to meal slot and city weather (`/api/suggestions`).
+  - **Nutrition Intelligence**: Macro/micro & health-score estimation across all 3,000 dishes, `max_calories` / `min_protein_g` / `healthy_only` filters on REST & MCP, and live Cart macro totals.
+  - **Group Ordering via Shared Link (`/group/[code]`)**: Shareable invite link where friends declare their own diets/allergens (enforced per participant in code), split delivery fees & bills automatically, and host checks out once.
+  - **MCP & Guardrail Observability**: Executive telemetry modal (`/api/telemetry`) showing MCP tool counts, guardrail blocks, avg latency, and M6 eval metrics.
 
 ---
 
