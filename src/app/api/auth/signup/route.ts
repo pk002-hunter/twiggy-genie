@@ -18,8 +18,15 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const parsed = signupSchema.safeParse(body);
   if (!parsed.success) {
+    const flat = parsed.error.flatten();
+    const firstField = Object.entries(flat.fieldErrors).find(
+      ([, msgs]) => Array.isArray(msgs) && msgs.length > 0
+    );
+    const message = firstField
+      ? `${firstField[0]}: ${firstField[1]![0]}`
+      : "Please check your sign up details and try again.";
     return NextResponse.json(
-      { error: "VALIDATION_ERROR", details: parsed.error.flatten() },
+      { error: "VALIDATION_ERROR", message, details: flat },
       { status: 400 }
     );
   }
