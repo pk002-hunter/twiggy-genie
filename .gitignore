@@ -1,0 +1,13 @@
+node_modules/
+.next/
+dist/
+*.db
+*.db-journal
+*.db-wal
+.env
+.env.local
+evals/results.json
+scratch/
+1797832421911-twiggy_genie_v1/
+tsconfig.tsbuildinfo
+next-env.d.ts
