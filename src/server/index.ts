@@ -1,3 +1,5 @@
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
 import "dotenv/config";
 import next from "next";
 import { createExpressApp } from "./app";
